@@ -56,9 +56,19 @@ def prepare(clip, body):
         lo, hi = c.get('start'), c.get('end')
         if type(lo) != int or type(hi) != int or not start <= lo <= hi <= end:
             raise ValueError('invalid kinematic contact range')
+        if ('anchorM' in c) == ('targetPathM' in c):
+            raise ValueError('declare exactly one of anchorM or targetPathM')
+        if 'anchorM' in c:
+            target = np.broadcast_to(_vector(c['anchorM'],'anchorM'),(hi-lo+1,3)).copy()
+            mode = 'STICK'
+        else:
+            target = np.asarray(c['targetPathM'],dtype=float)
+            if target.shape != (hi-lo+1,3) or not np.isfinite(target).all():
+                raise ValueError('targetPathM must contain one finite world XYZ point per active frame')
+            mode = 'PRESCRIBED_PATH'
         items.append(dict(id=c['id'], j=names.index(c['bone']), lo=lo-start,
                           hi=hi-start, local=_vector(c.get('localPointM'),'localPointM'),
-                          anchor=_vector(c.get('anchorM'),'anchorM')))
+                          target=target,mode=mode))
     return dict(items=items, travel=travel, start=start,
                 anchor_tol=positive('anchorToleranceM', .005),
                 slip_tol=positive('slipToleranceMps', .1),
@@ -78,7 +88,7 @@ def gaps(G, P, fps, schedule):
     for c in schedule['items']:
         a,b,j = c['lo'],c['hi']+1,c['j']
         point = P[a:b,j]+(G[a:b,j]@T(c['local'])[:,None]).squeeze(-1)+travel[a:b]
-        delta = point-T(c['anchor'])
+        delta = point-T(c['target'])
         v = torch.diff(delta,dim=0)*fps
         result.append((delta,v))
     return result
@@ -101,11 +111,15 @@ def report(G,P,fps,schedule):
         g=gaps(G,P,fps,schedule)
         rows=[]
         for item,(d,v) in zip(schedule['items'],g):
-            rows.append(dict(id=item['id'],start=schedule['start']+item['lo'],
+            target_v = np.diff(item['target'],axis=0)*fps
+            actual_v = v+torch.as_tensor(target_v,dtype=v.dtype,device=v.device)
+            rows.append(dict(id=item['id'],mode=item['mode'],start=schedule['start']+item['lo'],
                              end=schedule['start']+item['hi'],
                              anchor_gap_max_m=float(torch.linalg.vector_norm(d,dim=-1).max()),
                              slip_max_mps=float(torch.linalg.vector_norm(v,dim=-1).max()) if len(v) else None,
-                             slip_intervals=len(v)))
+                             slip_intervals=len(v),
+                             intended_speed_max_mps=float(np.linalg.norm(target_v,axis=-1).max()) if len(v) else None,
+                             actual_speed_max_mps=float(torch.linalg.vector_norm(actual_v,dim=-1).max()) if len(v) else None))
         d=torch.cat([x for x,v in g])
         v=torch.cat([v for x,v in g])
         peak=float(torch.linalg.vector_norm(d,dim=-1).max())
@@ -119,5 +133,5 @@ def report(G,P,fps,schedule):
     return dict(status='REVIEW_REQUIRED' if flags else 'SAMPLED_KINEMATIC_SUPPORT',
                 flags=flags,anchor_gap_max_m=peak,slip_max_mps=vmax,slip_rms_mps=vrms,
                 anchor_tolerance_m=schedule['anchor_tol'],slip_tolerance_mps=schedule['slip_tol'],
-                contacts=rows,limitations=['Prescribed sampled point anchors only; no force, friction, contact discovery or continuous collision certificate.',
-                                          'Slip is full three-dimensional point velocity between consecutive active samples. External translation is fixed, not solved.'])
+                contacts=rows,limitations=['Prescribed sampled point targets only; no force, friction, contact discovery or continuous collision certificate. Unconstrained intervals are not classified as defective.',
+                                          'Slip metric is full three-dimensional velocity error relative to the intended target path between consecutive active samples. External translation is fixed, not solved.'])
