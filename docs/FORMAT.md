@@ -30,3 +30,7 @@ The `simulate` command also accepts `kineforge.contact_simulation.v1` for one ex
 ## Whole-horizon shooting (0.7 Zeta)
 
 `kineforge.horizon.v1` options and `kineforge.horizon.result.v1` output: see [HORIZON.md](HORIZON.md). Original author keys and timeline retained; complete replay output is editor-compatible but only a diagnostic candidate. Explicit schedule alternatives, bounded torques and refined replay verification. No migration of existing schemas.
+
+## Prescribed world-space kinematic support (0.8)
+
+Optional `solverHints.kinematicContacts` and `kinematicContactOptions` specify explicit bone-local support points, anchor/speed tolerances and per-frame external translation for `solve` and `analyze`. See [KINEMATIC_SUPPORT](KINEMATIC_SUPPORT.md). No change to existing keypose/solved schema; physical replay requires an explicit conversion.
