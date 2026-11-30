@@ -1,8 +1,10 @@
 # KineForge
 
-**Universal Physical Motion Solver — experimental 0.7.0-epsilon**
+**Universal Physical Motion Solver — experimental 0.8.0-kinematic-support**
 
 KineForge reconstructs and optimizes articulated-body motion from sparse positional keyframes. One numerical objective combines rigid forward kinematics, key fidelity, spatial curve regularity, rotational smoothness, observed joint envelopes and optional sampled inverse dynamics. It is independent of any game, editor or proprietary model.
+
+Read [AGENT_START.md](AGENT_START.md) and [engineering workflow](docs/SUPERPOWERS_WORKFLOW.md) before development.
 
 ## Quick start
 
@@ -57,3 +59,8 @@ Multi-point coupled impulses, Coulomb friction, bounded standalone simulation an
 ## 0.7 Zeta — bounded horizon optimization
 
 `python solver.py optimize body.json solved.json options.json result.json` searches piecewise-constant joint torques over a small whole horizon and selects among explicitly supplied contact schedules. Independent doubled-substep verification and synthetic sparse-key analytic holdout. No automatic discovery, large-rig or game acceptance. See [HORIZON.md](docs/HORIZON.md).
+
+
+## 0.8 — kinematic support for arbitrary articulated rigs
+
+The existing `solve`/`analyze` supports prescribed bone-local world anchors and a fixed externally supplied translation path. Anchor and sample-velocity gates work with any declared support count, including four-legged rigs. See [KINEMATIC_SUPPORT](docs/KINEMATIC_SUPPORT.md). This is sampled kinematic correction, not a new physical solver. Zeta whole-horizon limits are unchanged; physical replay rejects unconverted model-space hints.
