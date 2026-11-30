@@ -33,7 +33,7 @@ def prepare(clip, body, F, n):
     return dict(offsets=a,rotation_cap=cap)
 
 def reject_replay(clip):
-    if 'localOffsetsM' in clip or 'localOffsetOptions' in clip.get('solverHints',{}):
+    if 'localOffsetsM' in clip or 'localOffsetOptions' in clip or 'localOffsetOptions' in clip.get('solverHints',{}):
         raise ValueError('prescribed local offsets require explicit conversion before physical replay')
 
 def rotation_error(G,reference):
