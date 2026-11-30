@@ -135,6 +135,8 @@ class Tree:
 
 
 def simulate(body, scenario):
+    from local_offsets import reject_replay
+    reject_replay(scenario)
     """Run a bounded, constant-input experiment; never mutate authored keys."""
     if scenario.get('schema')!='kineforge.simulation.v1':raise ValueError('invalid simulation schema')
     fixed=scenario.get('fixedBase',False)
