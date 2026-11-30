@@ -128,6 +128,32 @@ class WorldSupportTests(unittest.TestCase):
         self.assertEqual(out['solverHints'],d['solverHints'])
         self.assertLess(r['final']['length_max_error_m'],1e-8)
 
+    def test_intended_sliding_is_not_a_defect(self):
+        d,b,G,P,L=fixture(.2)
+        t=np.arange(len(P))/30
+        for a in d['solverHints']['kinematicContacts']:
+            anchor=np.array(a.pop('anchorM'))
+            path=np.broadcast_to(anchor,(len(P),3)).copy()
+            path[:,1]+=.2*t
+            a['targetPathM']=path.tolist()
+        r=ks.report(G,P,30,ks.prepare(d,b))
+        self.assertEqual(r['status'],'SAMPLED_KINEMATIC_SUPPORT')
+        self.assertLess(r['slip_max_mps'],1e-10)
+        self.assertAlmostEqual(r['contacts'][0]['actual_speed_max_mps'],.2)
+        self.assertAlmostEqual(r['contacts'][0]['intended_speed_max_mps'],.2)
+        self.assertEqual(r['contacts'][0]['mode'],'PRESCRIBED_PATH')
+        bad=copy.deepcopy(d)
+        bad['solverHints']['kinematicContacts'][0]['anchorM']=[0,0,0]
+        with self.assertRaises(ValueError):ks.prepare(bad,b)
+
+    def test_unconstrained_intervals_are_not_slip(self):
+        d,b,G,P,L=fixture()
+        for a in d['solverHints']['kinematicContacts']:
+            a['end']=a['start']+5
+        P[6:,:,1]+=10.
+        r=ks.report(G,P,30,ks.prepare(d,b))
+        self.assertEqual(r['status'],'SAMPLED_KINEMATIC_SUPPORT')
+
     def test_one_frame_anchor_is_not_velocity_measurement(self):
         d,b,G,P,L=fixture()
         d['solverHints']['kinematicContacts']=d['solverHints']['kinematicContacts'][:1]
