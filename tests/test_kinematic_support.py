@@ -111,6 +111,42 @@ class WorldSupportTests(unittest.TestCase):
         self.assertLess(r['final']['length_max_error_m'],1e-8)
         self.assertEqual(len(out['keyframes']),31)
 
+    def test_optimizer_reduces_world_anchor_error(self):
+        d,b,G,P,L=fixture()
+        cfg=d['solverHints']['kinematicContactOptions']
+        cfg['anchorWeight']=1000.
+        cfg['slipWeightS2']=1.
+        t=np.linspace(0,1,len(P))
+        path=np.array(cfg['worldTranslationM'])
+        path[:,1]+=.04*4*t*(1-t)
+        cfg['worldTranslationM']=path.tolist()
+        out,r,*_=solver.solve(d,b,L,40,max_key_mm=.1)
+        self.assertGreater(r['kinematic_contact_initial']['anchor_gap_max_m'],.039)
+        self.assertLess(r['kinematic_contact_final']['anchor_gap_max_m'],
+                        r['kinematic_contact_initial']['anchor_gap_max_m']*.6)
+        self.assertEqual(out['originalAuthorKeys'],d['keys'])
+        self.assertEqual(out['solverHints'],d['solverHints'])
+        self.assertLess(r['final']['length_max_error_m'],1e-8)
+
+    def test_one_frame_anchor_is_not_velocity_measurement(self):
+        d,b,G,P,L=fixture()
+        d['solverHints']['kinematicContacts']=d['solverHints']['kinematicContacts'][:1]
+        a=d['solverHints']['kinematicContacts'][0]
+        a['end']=a['start']
+        r=ks.report(G,P,30,ks.prepare(d,b))
+        self.assertIsNone(r['slip_max_mps'])
+        self.assertIsNone(r['slip_rms_mps'])
+        self.assertEqual(r['contacts'][0]['slip_intervals'],0)
+
+    def test_physical_replay_requires_conversion(self):
+        from tracking import track
+        from horizon import optimize
+        d,b,*_=fixture()
+        with self.assertRaisesRegex(ValueError,'explicit world-space conversion'):
+            track(b,d,{'schema':'kineforge.tracking.v1'})
+        with self.assertRaisesRegex(ValueError,'explicit world-space conversion'):
+            optimize(b,d,{'schema':'kineforge.horizon.v1'})
+
     def test_contradictory_endpoint_not_accepted(self):
         d,b,G,P,L=fixture(.2)
         out,r,*_=solver.solve(d,b,L,8,max_key_mm=.1)
