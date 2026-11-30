@@ -34,3 +34,7 @@ The `simulate` command also accepts `kineforge.contact_simulation.v1` for one ex
 ## Prescribed world-space kinematic support (0.8)
 
 Optional `solverHints.kinematicContacts` and `kinematicContactOptions` specify explicit bone-local support points, anchor/speed tolerances and per-frame external translation for `solve` and `analyze`. See [KINEMATIC_SUPPORT](KINEMATIC_SUPPORT.md). No change to existing keypose/solved schema; physical replay requires an explicit conversion.
+
+## Prescribed local offsets (0.9)
+
+Optional clip-level `localOffsetsM` (F × N × 3, parent-local axes, zero root) is retained unchanged in solved output. Optional `solverHints.localOffsetOptions.maxReferenceRotationDeg` gates sampled global rotation deviation. See [LOCAL_OFFSETS](LOCAL_OFFSETS.md) for semantics, validation and unsupported physical modes.

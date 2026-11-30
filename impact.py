@@ -53,6 +53,8 @@ def point_impulse(tree, state, bone, local, normal, mu, restitution):
 
 
 def simulate_contact(body,scenario):
+    from local_offsets import reject_replay
+    reject_replay(scenario)
     """Bracketed impacts and first-order resting contact; not full CCD."""
     if scenario.get('schema')!='kineforge.contact_simulation.v1':raise ValueError('invalid contact simulation schema')
     fixed=scenario.get('fixedBase',False)

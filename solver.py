@@ -6,12 +6,13 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.spatial.transform import Rotation as R, Slerp
 import torch
-VERSION='0.8.0-kinematic-support'
+VERSION='0.9.0-local-offsets'
 import dynamics
 import contact as contact_model
 import joints as joint_model
 import collision as collision_model
 import kinematic_support
+import local_offsets
 C=np.array([[1,0,0],[0,0,-1],[0,1,0]],float) # legacy coordinate conversion
 
 def read(p): return json.loads(Path(p).read_text(encoding='utf8'))
@@ -28,7 +29,8 @@ def valid(d,b):
 
 def fk(L,root,o,p):
     G=[L[:,0]]; P=[root]
-    for i,j in enumerate(p[1:],1): G.append(G[j]@L[:,i]);P.append(P[j]+(G[j]@o[i,:,None]).squeeze(-1))
+    if o.ndim==3:need(o.shape==(len(L),len(p),3),'invalid sampled FK offsets')
+    for i,j in enumerate(p[1:],1): G.append(G[j]@L[:,i]);P.append(P[j]+(G[j]@(o[:,i,:,None] if o.ndim==3 else o[i,:,None])).squeeze(-1))
     return np.stack(G,1),np.stack(P,1)
 def reference(path,b,f):
     d=read(path);need(d['rig']==b['rig'],'reference rig mismatch');q=np.asarray(d['localQuaternionXYZW']);need(q.ndim==3 and q.shape[1:]==(len(b['rig']['bones']),4) and np.isfinite(q).all(),'bad reference');t=np.asarray(d['phase']);need(t.shape==(len(q),) and np.all(np.diff(t)>0) and abs(t[0])<1e-6 and abs(t[-1]-1)<1e-6,'reference phases');return np.stack([Slerp(t,R.from_quat(q[:,i]))(np.linspace(0,1,f)).as_matrix() for i in range(q.shape[1])],1)
@@ -37,7 +39,7 @@ def exp(v):
 def rms(x): return float(np.sqrt(np.mean(np.sum(x*x,axis=-1)))) if x.size else 0.
 def metrics(P,L,fps,ids,y,names,o,p):
     v=np.diff(P,axis=0)*fps;a=np.diff(v,axis=0)*fps;j=np.diff(a,axis=0)*fps;w=R.from_matrix((L[1:]@L[:-1].swapaxes(-1,-2)).reshape(-1,3,3)).as_rotvec().reshape(len(P)-1,len(p),3)*180/np.pi;step=np.linalg.norm(w,axis=-1);i,b=np.unravel_index(step.argmax(),step.shape);e=np.linalg.norm(P[ids]-y,axis=-1);bl=np.linalg.norm(P[:,1:]-P[:,p[1:]],axis=-1); peak=lambda a:float(np.linalg.norm(a,axis=-1).max()) if a.size else 0.
-    return dict(key_rms_mm=float(np.sqrt(np.mean(e**2))*1000),key_max_mm=float(e.max()*1000),boundary_max_mm=float(e[[0,-1]].max()*1000),length_max_error_m=float(np.abs(bl-np.linalg.norm(o[1:],axis=-1)).max()),max_speed_mps=peak(v),max_accel_mps2=peak(a),rms_jerk_mps3=rms(j),max_step_deg=float(step.max()),rms_angular_jerk_deg_s3=rms(np.diff(w,n=2,axis=0)*fps**3),worst_joint=names[b],worst_transition_indices=[int(i),int(i+1)])
+    return dict(key_rms_mm=float(np.sqrt(np.mean(e**2))*1000),key_max_mm=float(e.max()*1000),boundary_max_mm=float(e[[0,-1]].max()*1000),length_max_error_m=float(np.abs(bl-np.linalg.norm(o[...,1:,:],axis=-1)).max()),max_speed_mps=peak(v),max_accel_mps2=peak(a),rms_jerk_mps3=rms(j),max_step_deg=float(step.max()),rms_angular_jerk_deg_s3=rms(np.diff(w,n=2,axis=0)*fps**3),worst_joint=names[b],worst_transition_indices=[int(i),int(i+1)])
 def align_pose(y,L0,o,p):
     """Recover global bone frames from child offsets, closest-prior swing for rank-one joints.
     Rank-one twist and leaf rotations are not observable from positions alone."""
@@ -69,10 +71,14 @@ def fit_pose(y,L0,o,p):
     opt.step(closure);return min([seed,(exp(delta)@base).detach().numpy()[0]],key=lambda L:np.mean(err(L)**2))
 def fkt(L,root,o,p):
     G=[L[:,0]];P=[root]
-    for i,j in enumerate(p[1:],1):G.append(G[j]@L[:,i]);P.append(P[j]+(G[j]@o[i,:,None]).squeeze(-1))
+    if o.ndim==3:need(o.shape==(len(L),len(p),3),'invalid sampled FK offsets')
+    for i,j in enumerate(p[1:],1):G.append(G[j]@L[:,i]);P.append(P[j]+(G[j]@(o[:,i,:,None] if o.ndim==3 else o[i,:,None])).squeeze(-1))
     return torch.stack(G,1),torch.stack(P,1)
 def solve(d,b,ref,iterations=120,strength=.6,max_key_mm=100,initial=None,max_step_deg=None):
     need(type(iterations)==int and iterations>0 and np.isfinite(strength) and strength>=0 and np.isfinite(max_key_mm) and max_key_mm>0 and (max_step_deg is None or np.isfinite(max_step_deg) and max_step_deg>0), 'invalid optimizer settings');p,F,fps,ids,Y=valid(d,b);n=len(p);names=d['rig']['bones'];o=np.array(b['offsets_m']);need(o.shape==(n,3) and np.isfinite(o).all() and (np.linalg.norm(o[1:],axis=-1)>1e-9).all(),'bad offsets');need(np.isfinite(ref).all() and ref.shape==(F,n,3,3),'bad reference rotations');t=np.arange(F)/fps;root=CubicSpline(t[ids],Y[:,0],bc_type='natural')(t)
+    offset_config=local_offsets.prepare(d,b,F,n)
+    if offset_config is not None:o=offset_config['offsets']
+    reference_global=fk(ref,root,o,p)[0] if offset_config is not None else None
     physical=dynamics.tensors(b['physical'],n) if 'physical' in b else None
     contact_schedule=contact_model.prepare(d,physical)
     kinematic_schedule=kinematic_support.prepare(d,b)
@@ -85,7 +91,10 @@ def solve(d,b,ref,iterations=120,strength=.6,max_key_mm=100,initial=None,max_ste
     # For interior keys seed from reference or previously computed rotations, never editor rotations.
     seed=ref if initial is None else initial
     if initial is not None:need(initial.shape==ref.shape and np.isfinite(initial).all(),'bad initial')
-    K=np.array([seed[i] if np.linalg.norm(fk(seed[i:i+1],y[None,0],o,p)[1][0]-y,axis=-1).max()<1e-5 else fit_pose(y,seed[i],o,p) for i,y in zip(ids,Y)])
+    def seed_at(i,y):
+        oi=o[i] if o.ndim==3 else o
+        return seed[i] if np.linalg.norm(fk(seed[i:i+1],y[None,0],oi,p)[1][0]-y,axis=-1).max()<1e-5 else fit_pose(y,seed[i],oi,p)
+    K=np.array([seed_at(i,y) for i,y in zip(ids,Y)])
     L0=np.stack([Slerp(t[ids],R.from_matrix(K[:,j]))(t).as_matrix() for j in range(n)],1);_,P0=fk(L0,root,o,p)
     initial_metrics=metrics(P0,L0,fps,ids,Y,names,o,p)
     rate=np.asarray(b.get('observedAngularRateDegS',[3600.]*n),float);need(rate.shape==(n,) and np.isfinite(rate).all() and (rate>0).all(),'invalid rate profile')
@@ -141,6 +150,8 @@ def solve(d,b,ref,iterations=120,strength=.6,max_key_mm=100,initial=None,max_ste
         if max_step_deg is not None and m['max_step_deg']>max_step_deg:flags.append('PEAK_ROTATION_LIMIT')
         for key in ['rms_jerk_mps3','rms_angular_jerk_deg_s3']:
             if m[key]>initial_metrics[key]*1.05+1e-6:flags.append('REGRESSION_'+key)
+        if offset_config is not None and offset_config['rotation_cap'] is not None and P is not None:
+            if local_offsets.rotation_error(fk(L,P[:,0],o,p)[0],reference_global)>offset_config['rotation_cap']+1e-9:flags.append('REFERENCE_ROTATION_LIMIT')
         if physical is not None and P is not None and F>=3:
             phys=dynamics.report(fk(L,P[:,0],o,p)[0],P,b['physical'],p,fps)
             if phys['near_pi_warning']:flags.append('WORLD_ROTATION_UNDERSAMPLED')
@@ -167,7 +178,7 @@ def solve(d,b,ref,iterations=120,strength=.6,max_key_mm=100,initial=None,max_ste
             Pi=fk(Li,root+fraction*(P[:,0]-root),o,p)[1];mi=metrics(Pi,Li,fps,ids,Y,names,o,p);candidates.append((fraction,Li,Pi,mi,violations(mi,Li,Pi)))
     def rank(c):
         _,Lc,Pc,m,flags=c
-        hard=sum(f in ('KEY_DEVIATION_LIMIT','BOUNDARY_NOT_EXACT','CONTACT_WRENCH_RESIDUAL','CONTACT_ANCHOR_DRIFT','JOINT_RANGE_OR_AXIS_LIMIT','JOINT_ROTATION_AMBIGUOUS','ACTUATOR_LIMIT','ACTUATOR_LOAD_UNVERIFIED','COLLISION_PENETRATION','COLLISION_INTERVAL_UNCERTIFIED','COLLISION_ROTATION_AMBIGUOUS','KINEMATIC_CONTACT_ANCHOR_DRIFT','KINEMATIC_CONTACT_SLIP') for f in flags) if contact_schedule is not None or joint_models or collision_spec is not None or kinematic_schedule is not None else 0
+        hard=sum(f in ('KEY_DEVIATION_LIMIT','BOUNDARY_NOT_EXACT','CONTACT_WRENCH_RESIDUAL','CONTACT_ANCHOR_DRIFT','JOINT_RANGE_OR_AXIS_LIMIT','JOINT_ROTATION_AMBIGUOUS','ACTUATOR_LIMIT','ACTUATOR_LOAD_UNVERIFIED','COLLISION_PENETRATION','COLLISION_INTERVAL_UNCERTIFIED','COLLISION_ROTATION_AMBIGUOUS','KINEMATIC_CONTACT_ANCHOR_DRIFT','KINEMATIC_CONTACT_SLIP','REFERENCE_ROTATION_LIMIT') for f in flags) if contact_schedule is not None or joint_models or collision_spec is not None or kinematic_schedule is not None or offset_config is not None else 0
         support_error=0.
         if kinematic_schedule is not None and any(x.startswith('KINEMATIC_CONTACT_') for x in flags):
             sr=kinematic_support.report(fk(Lc,Pc[:,0],o,p)[0],Pc,fps,kinematic_schedule)
@@ -179,8 +190,14 @@ def solve(d,b,ref,iterations=120,strength=.6,max_key_mm=100,initial=None,max_ste
     ql=R.from_matrix(L.reshape(-1,3,3)).as_quat().reshape(F,n,4)
     for i in range(1,F):ql[i]*=np.where((ql[i]*ql[i-1]).sum(-1)<0,-1,1)[:,None]
     flags=violations(m,L,P)
-    if rejected and (flags or attempt_flags):flags.append('OPTIMIZATION_REJECTED_KEEP_INITIAL')
+    # A valid prescribed-offset baseline is an acceptable unchanged candidate,
+    # not a successful correction. Preserve the rejection metadata separately.
+    if rejected and (flags or (attempt_flags and offset_config is None)):flags.append('OPTIMIZATION_REJECTED_KEEP_INITIAL')
     report={'status':'REVIEW_REQUIRED' if flags else 'KINEMATIC_CANDIDATE','flags':flags,'version':VERSION,'initial':initial_metrics,'optimized_attempt':optimized_metrics,'attempt_flags':attempt_flags,'selected_fraction':fraction,'candidate_metrics':[{'fraction':c[0],'flags':c[4],'metrics':c[3]} for c in candidates],'initial_flags':initial_flags,'rotation_budget_deg':cap.tolist(),'observed_rate_excess_deg_max':float(np.maximum(rates(L)-cap,0).max()),'observed_rate_warning':bool(np.any(rates(L)>cap[None,:]+.05)),'optimization_rejected':rejected,'final':m,'objective_before':before,'objective_after':after,'objective_terms_attempt':q,'iterations_requested':iterations,'optimizer_iterations':opt.state[v].get('n_iter',0),'strength':strength,'limits':{'max_key_mm':max_key_mm,'boundary_mm':.1,'max_step_deg':max_step_deg},'key_errors':[{'frame':int(i+d['timeline']['start']),'max_mm':float(np.linalg.norm(P[i]-y,axis=-1).max()*1000)} for i,y in zip(ids,Y)],'limitations':['Observed rotation envelope is statistical, not calibrated anatomical limits.','Mass/inertia proxy is not coupled rigid-body dynamics.','Collision and contact terms are optional explicit sampled proxies.','No mesh deformation or runtime validation.']}
+    if offset_config is not None:
+        report['local_offsets']=local_offsets.report(offset_config,fk(L,P[:,0],o,p)[0],reference_global)
+        report['local_offsets']['initial_reference_rotation_max_deg']=local_offsets.rotation_error(fk(L0,root,o,p)[0],reference_global)
+        report['local_offsets']['selected_baseline_unchanged']=bool(rejected)
     if physical is not None:
         report['physical_objective_weight']=physical_weight
         report['physical_initial']=physical_baseline
@@ -227,6 +244,8 @@ def main():
     if args.mode=='simulate':
         from coupled import simulate
         scenario=read(args.scenario)
+        local_offsets.reject_replay(scenario)
+        local_offsets.reject_replay(b)
         if scenario.get('schema')=='kineforge.contact_simulation.v1':
             from impact import simulate_contact
             write(args.output,simulate_contact(b,scenario));return
@@ -235,7 +254,12 @@ def main():
             write(args.output,simulate_multi(b,scenario));return
         write(args.output,simulate(b,scenario));return
     def analyze(path):
-        d=read(path);need(d['rig']==b['rig'],'rig mismatch');p=rig_check(d['rig']);P=np.array([k['positions'] for k in d['keyframes']]);L=R.from_quat(np.array(d['localQuaternionXYZW']).reshape(-1,4)).as_matrix().reshape(len(P),len(p),3,3);keys=d['originalAuthorKeys'];ids=np.array([k['frame']-d['timeline']['start'] for k in keys]);Y=np.array([k['positions'] for k in keys]);fps=d['timeline']['fps'];o=np.array(b['offsets_m']);r=metrics(P,L,fps,ids,Y,d['rig']['bones'],o,p)
+        d=read(path);need(d['rig']==b['rig'],'rig mismatch');p=rig_check(d['rig']);P=np.array([k['positions'] for k in d['keyframes']]);L=R.from_quat(np.array(d['localQuaternionXYZW']).reshape(-1,4)).as_matrix().reshape(len(P),len(p),3,3);keys=d['originalAuthorKeys'];ids=np.array([k['frame']-d['timeline']['start'] for k in keys]);Y=np.array([k['positions'] for k in keys]);fps=d['timeline']['fps'];o=np.array(b['offsets_m']);offset_config=local_offsets.prepare(d,b,len(P),len(p))
+        if offset_config is not None:
+            need(d['timeline']['end']-d['timeline']['start']+1==len(P) and [k['frame'] for k in d['keyframes']]==list(range(d['timeline']['start'],d['timeline']['end']+1)),'invalid prescribed-offset solved timeline')
+            o=offset_config['offsets'];G,expected=fk(L,P[:,0],o,p);need(np.isfinite(P).all() and np.max(np.abs(expected-P))<1e-6,'inconsistent solved coordinates and rotations')
+        r=metrics(P,L,fps,ids,Y,d['rig']['bones'],o,p)
+        if offset_config is not None:r['local_offsets']=local_offsets.report(offset_config)
         if 'physical' in b:
             G,expected=fk(L,P[:,0],o,p);need(np.max(np.abs(expected-P))<1e-6,'inconsistent solved coordinates and rotations');r['physical']=dynamics.report(G,P,b['physical'],p,fps)
             params=dynamics.tensors(b['physical'],len(p));schedule=contact_model.prepare(d,params)

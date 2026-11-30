@@ -39,3 +39,6 @@ The existing unified differentiable objective adds mean squared anchor displacem
 Run `python -m unittest discover -s tests -p test_kinematic_support.py -v` and the full synthetic suite. The fixture uses a synthetic 35-joint tree, four branched chains, 31 frames and a known external translation (5 m/s). Its exactly stationary world points are an algebraic fixture, not a realistic quadruped gait. Tests cover known slip, intentional sliding, unconstrained phases, bone-local offsets under rotation, gradient consistency, invalid input, one-frame anchor semantics, full-rig solve, correctable anchor error, impossible authored endpoints and rejection by physical replay. No proprietary model, motion, animal parameters or source data are included.
 
 For real assets an adapter must verify coordinate basis, full rotations, true timing, bind-local point offset, source hashes and contact intervals, then compare the candidate against the original and the engine. A numeric candidate is not a game acceptance decision.
+
+
+From 0.9, the same sampled point targets can be combined with [prescribed local offsets](LOCAL_OFFSETS.md). All geometry uses the corresponding authored sample; physical and continuous collision limits remain explicit.

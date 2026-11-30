@@ -25,6 +25,8 @@ class Tree:
     Local angular velocities are spatial (left increments) in the neutral parent basis.
     """
     def __init__(self, body, fixed_base=False):
+        from local_offsets import reject_replay
+        reject_replay(body)
         self.names=body['rig']['bones']; self.n=len(self.names); self.p=body['rig']['parents']
         if not 1<=self.n<=256 or len(set(self.names))!=self.n or len(self.p)!=self.n or self.p[0]!=-1 or any(type(j)!=int or not 0<=j<i for i,j in enumerate(self.p[1:],1)): raise ValueError('invalid tree')
         self.o=vec(body['offsets_m'],(self.n,3)); q=vec(body['neutralLocalQuaternionXYZW'],(self.n,4))
@@ -133,6 +135,8 @@ class Tree:
 
 
 def simulate(body, scenario):
+    from local_offsets import reject_replay
+    reject_replay(scenario)
     """Run a bounded, constant-input experiment; never mutate authored keys."""
     if scenario.get('schema')!='kineforge.simulation.v1':raise ValueError('invalid simulation schema')
     fixed=scenario.get('fixedBase',False)
