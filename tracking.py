@@ -68,6 +68,8 @@ def controller(tr,s,target,acc,kp,kd,loads):
 
 def track(body,clip,options):
     if options.get('schema')!='kineforge.tracking.v1':raise ValueError('invalid tracking schema')
+    if any(k in clip.get('solverHints',{}) for k in ('kinematicContacts','kinematicContactOptions')):
+        raise ValueError('kinematic support targets require explicit world-space conversion and physical support schedule')
     if options.get('stickingContacts') or clip.get('contactSchedule') or (clip.get('solverHints',{}).get('contactSchedule') or clip.get('solverHints',{}).get('physicalContacts')):raise ValueError('legacy contact tracking not implemented; explicitly convert to supportSchedule')
     fixed=options.get('fixedBase',False);sub=options.get('substeps',4);kp=float(options.get('kp',100));kd=float(options.get('kd',20));tol=float(options.get('maxKeyErrorMm',10));angtol=float(options.get('maxTargetAngleDeg',5))
     if type(fixed)!=bool or type(sub)!=int or not 1<=sub<=64 or not np.isfinite([kp,kd,tol,angtol]).all() or min(kp,kd)<0 or min(tol,angtol)<=0:raise ValueError('invalid tracking options')
