@@ -126,6 +126,35 @@ class PrescribedOffsetsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'prescribed local offsets'):
                 fn(b,d,{'schema':schema})
 
+    def test_unconverted_physical_direct_calls(self):
+        from coupled import Tree,simulate
+        from impact import simulate_contact
+        from multi_contact import simulate_multi
+        d,b,*_=fixture()
+        for fn in (simulate,simulate_contact,simulate_multi):
+            with self.assertRaisesRegex(ValueError,'prescribed local offsets'):
+                fn(b,{'localOffsetsM':d['localOffsetsM']})
+        bad=copy.deepcopy(b);bad['localOffsetsM']=d['localOffsetsM']
+        with self.assertRaisesRegex(ValueError,'prescribed local offsets'):Tree(bad)
+
+    def test_static_track_legacy_fk_equivalence(self):
+        d,b,P,G,L,O,p=fixture()
+        o=np.array(b['offsets_m'])
+        static=np.broadcast_to(o,O.shape)
+        np.testing.assert_array_equal(solver.fk(L,P[:,0],static,p)[1],solver.fk(L,P[:,0],o,p)[1])
+        np.testing.assert_array_equal(solver.fkt(torch.tensor(L),torch.tensor(P[:,0]),torch.tensor(static.copy()),p)[1],
+                                      solver.fkt(torch.tensor(L),torch.tensor(P[:,0]),torch.tensor(o),p)[1])
+
+    def test_rotation_gate_independent_of_position(self):
+        d,b,P,G,L,O,p=fixture()
+        # A leaf rotation does not change any joint pivot; rotation gate must still detect it.
+        changed=L.copy()
+        changed[:,8]=R.from_rotvec([0.,0.,.3]).as_matrix()@L[:,8]
+        out,r,*_=solver.solve(d,b,L,3,max_key_mm=.1,initial=changed)
+        self.assertIn('REFERENCE_ROTATION_LIMIT',r['initial_flags'])
+        self.assertEqual(r['status'],'REVIEW_REQUIRED')
+        self.assertIn('REFERENCE_ROTATION_LIMIT',r['flags'])
+
     def test_cli_analyze_rejects_inconsistent_positions(self):
         d,b,P,G,L,O,p=fixture()
         out,r,*_=solver.solve(d,b,L,8,max_key_mm=.1)
