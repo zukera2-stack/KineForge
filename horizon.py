@@ -13,6 +13,8 @@ from multi_contact import impulse
 
 def optimize(body, clip, options):
     if options.get('schema') != 'kineforge.horizon.v1': raise ValueError('invalid horizon schema')
+    from local_offsets import reject_replay
+    reject_replay(clip)
     if any(k in clip.get('solverHints',{}) for k in ('kinematicContacts','kinematicContactOptions')):
         raise ValueError('kinematic support targets require explicit world-space conversion and physical support schedule')
     fixed=options.get('fixedBase',False); sub=options.get('substeps',4); blocks=options.get('controlBlocks',2); budget=options.get('maxEvaluations',30)
