@@ -6,8 +6,12 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.spatial.transform import Rotation as R, Slerp
 import torch
-VERSION='0.3.0'
+VERSION='0.8.0-kinematic-support'
 import dynamics
+import contact as contact_model
+import joints as joint_model
+import collision as collision_model
+import kinematic_support
 C=np.array([[1,0,0],[0,0,-1],[0,1,0]],float) # legacy coordinate conversion
 
 def read(p): return json.loads(Path(p).read_text(encoding='utf8'))
@@ -69,6 +73,15 @@ def fkt(L,root,o,p):
     return torch.stack(G,1),torch.stack(P,1)
 def solve(d,b,ref,iterations=120,strength=.6,max_key_mm=100,initial=None,max_step_deg=None):
     need(type(iterations)==int and iterations>0 and np.isfinite(strength) and strength>=0 and np.isfinite(max_key_mm) and max_key_mm>0 and (max_step_deg is None or np.isfinite(max_step_deg) and max_step_deg>0), 'invalid optimizer settings');p,F,fps,ids,Y=valid(d,b);n=len(p);names=d['rig']['bones'];o=np.array(b['offsets_m']);need(o.shape==(n,3) and np.isfinite(o).all() and (np.linalg.norm(o[1:],axis=-1)>1e-9).all(),'bad offsets');need(np.isfinite(ref).all() and ref.shape==(F,n,3,3),'bad reference rotations');t=np.arange(F)/fps;root=CubicSpline(t[ids],Y[:,0],bc_type='natural')(t)
+    physical=dynamics.tensors(b['physical'],n) if 'physical' in b else None
+    contact_schedule=contact_model.prepare(d,physical)
+    kinematic_schedule=kinematic_support.prepare(d,b)
+    joint_models=joint_model.prepare(b)
+    collision_spec=collision_model.prepare(b)
+    # A wholly unsupported clip has a ballistic translation seed. Interpolate
+    # the gravity-compensated coordinates, then restore the known acceleration.
+    if contact_schedule is not None and not contact_schedule['items']:
+        drift=.5*t[:,None]**2*physical[3].numpy();root=CubicSpline(t[ids],Y[:,0]-drift[ids],bc_type='natural')(t)+drift
     # For interior keys seed from reference or previously computed rotations, never editor rotations.
     seed=ref if initial is None else initial
     if initial is not None:need(initial.shape==ref.shape and np.isfinite(initial).all(),'bad initial')
@@ -81,7 +94,6 @@ def solve(d,b,ref,iterations=120,strength=.6,max_key_mm=100,initial=None,max_ste
     T=lambda a:torch.tensor(a,dtype=torch.float64);off=T(o);base=T(L0);target=T(Y);r0=T(root);prior=T(ref);mask=torch.ones(F,1,1,dtype=torch.float64);mask[[0,-1]]=0
     w=T(b.get('keyWeights',[1]*n));need(w.shape==(n,) and torch.all(w>0),'bad key weights');neutral=T(R.from_quat(b['neutralLocalQuaternionXYZW']).as_matrix());lim=T(np.cos(np.radians(b['observedAngleEnvelopeDeg'])));axis=T(b['primaryAxes']);twlim=T(np.radians(b['observedTwistEnvelopeDeg']));has_axis=T(np.linalg.norm(np.array(b['primaryAxes']),axis=-1)>0)
     mass=T(b.get('massFractions',[1/n]*n));need(mass.shape==(n,) and torch.all(mass>0),'bad mass proxies');mass=mass/mass.sum(); inertia=mass* T(b.get('inertiaLengthM',[.1]*n)).square()/3
-    physical=dynamics.tensors(b['physical'],n) if 'physical' in b else None
     physical_weight=float(b.get('physicalObjectiveWeight',.15));need(np.isfinite(physical_weight) and physical_weight>=0,'invalid physical weight')
     # Explicit user/profile ground contacts, not inferred as hard foot plants in every clip.
     contacts=d.get('solverHints',{}).get('contacts',[]);contact_terms=[]
@@ -104,14 +116,16 @@ def solve(d,b,ref,iterations=120,strength=.6,max_key_mm=100,initial=None,max_ste
         inertia_proxy=(acc.square().sum(-1)*mass).sum(-1).mean() if acc.numel() else acc.sum()*0
         angular_proxy=(ang.square().sum((-1,-2))*inertia).sum(-1).mean() if ang.numel() else ang.sum()*0
         if physical is not None:
-            inertia_proxy=dynamics.cost(G,P,physical,p,fps);angular_proxy=0
+            # Gravity-only subtree loads are not contact-aware actuator loads.
+            # With prescribed contacts the external wrench residual is the physical term.
+            inertia_proxy=dynamics.cost(G,P,physical,p,fps) if contact_schedule is None else P.sum()*0;angular_proxy=0
         contact=sum(mean(P[lo:hi+1,j]-q) for j,lo,hi,q in contact_terms) if contact_terms else P.sum()*0
         collision=sum(mean(torch.relu(r-torch.linalg.vector_norm(P[:,a]-P[:,z],dim=-1))) for a,z,r in pairs) if pairs else P.sum()*0
         err=(P[ids]-target).square().sum(-1);step_rel=L[1:]@L[:-1].transpose(-1,-2);step_cos=(step_rel.diagonal(dim1=-2,dim2=-1).sum(-1)-1)/2
         peak_key=torch.relu(torch.sqrt(err+1e-18)-budget*.85).square().sum()/len(ids)
         peak_rot=torch.relu(torch.sqrt(torch.clamp(2*(1-step_cos),min=1e-18))-torch.sqrt(2*(1-capcos))).square().sum()/max(1,F-1)
-        return {'keys':(err*w).mean(),'key_budget':peak_key,'rotation_budget':peak_rot,'linear':2*mean(acc)+5*mean(diff(P,3))+.4*bend,'angular':1.2*mean(diff(L,2))+3*mean(diff(L,3))+.035*mean(diff(L,1)),'prior':.0003*mean(L-prior),'observed_envelope':.02*env,'inertia_proxy':(physical_weight if physical is not None else .15)*(inertia_proxy+angular_proxy),'contacts':2*contact,'collision':2*collision,'root':.025*mean(dr)}
-    def total(q):return 4*q['keys']+40*q['key_budget']+8*q['rotation_budget']+strength*(q['linear']+q['angular'])+sum(q[k] for k in ['prior','observed_envelope','inertia_proxy','contacts','collision','root'])
+        return {'keys':(err*w).mean(),'key_budget':peak_key,'rotation_budget':peak_rot,'linear':2*mean(acc)+5*mean(diff(P,3))+.4*bend,'angular':1.2*mean(diff(L,2))+3*mean(diff(L,3))+.035*mean(diff(L,1)),'prior':.0003*mean(L-prior),'observed_envelope':.02*env,'inertia_proxy':(physical_weight if physical is not None else .15)*(inertia_proxy+angular_proxy),'contacts':2*contact,'kinematic_support':kinematic_support.cost(G,P,fps,kinematic_schedule) if kinematic_schedule is not None else P.sum()*0,'contact_wrench':contact_model.evaluate(G,P,physical,p,fps,contact_schedule) if contact_schedule is not None else P.sum()*0,'collision':2*collision+(collision_model.cost(L,G,P,off,p,collision_spec,fkt,exp) if collision_spec is not None else P.sum()*0),'joints':joint_model.cost(L,G,P,neutral,joint_models,physical,p,fps,contact_schedule) if joint_models else P.sum()*0,'root':.025*mean(dr)}
+    def total(q):return 4*q['keys']+40*q['key_budget']+8*q['rotation_budget']+strength*(q['linear']+q['angular'])+sum(q[k] for k in ['prior','observed_envelope','inertia_proxy','contacts','kinematic_support','contact_wrench','collision','joints','root'])
     def closure():opt.zero_grad();q=terms(*state());loss=total(q);loss.backward();return loss
     with torch.no_grad():before=float(total(terms(*state())))
     opt.step(closure)
@@ -130,8 +144,16 @@ def solve(d,b,ref,iterations=120,strength=.6,max_key_mm=100,initial=None,max_ste
         if physical is not None and P is not None and F>=3:
             phys=dynamics.report(fk(L,P[:,0],o,p)[0],P,b['physical'],p,fps)
             if phys['near_pi_warning']:flags.append('WORLD_ROTATION_UNDERSAMPLED')
-            if phys['root_force_rms_N']>physical_baseline['root_force_rms_N']*1.05+1e-6:flags.append('ROOT_FORCE_REGRESSION')
-            if not physical_baseline['near_pi_warning'] and phys['segment_com_torque_rms_Nm']>physical_baseline['segment_com_torque_rms_Nm']*1.05+1e-6:flags.append('SEGMENT_TORQUE_REGRESSION')
+            if contact_schedule is None and phys['root_force_rms_N']>physical_baseline['root_force_rms_N']*1.05+1e-6:flags.append('ROOT_FORCE_REGRESSION')
+            if contact_schedule is None and not physical_baseline['near_pi_warning'] and phys['segment_com_torque_rms_Nm']>physical_baseline['segment_com_torque_rms_Nm']*1.05+1e-6:flags.append('SEGMENT_TORQUE_REGRESSION')
+        if contact_schedule is not None and P is not None:
+            flags.extend(contact_model.report(fk(L,P[:,0],o,p)[0],P,physical,p,fps,contact_schedule)['flags'])
+        if kinematic_schedule is not None and P is not None:
+            flags.extend(kinematic_support.report(fk(L,P[:,0],o,p)[0],P,fps,kinematic_schedule)['flags'])
+        if joint_models and P is not None:
+            flags.extend(joint_model.report(L,fk(L,P[:,0],o,p)[0],P,neutral,joint_models,physical,p,fps,contact_schedule,d['timeline']['start'])['flags'])
+        if collision_spec is not None and P is not None:
+            flags.extend(collision_model.report(L,P[:,0],o,p,collision_spec,fk,d['timeline']['start'])['flags'])
         return flags
     physical_baseline=dynamics.report(fk(L0,root,o,p)[0],P0,b['physical'],p,fps) if physical is not None else None
     attempt_flags=violations(m,L,P);initial_flags=violations(initial_metrics,L0,P0)
@@ -144,21 +166,38 @@ def solve(d,b,ref,iterations=120,strength=.6,max_key_mm=100,initial=None,max_ste
             Li=R.from_rotvec(rv*fraction).as_matrix().reshape(F,n,3,3)@L0
             Pi=fk(Li,root+fraction*(P[:,0]-root),o,p)[1];mi=metrics(Pi,Li,fps,ids,Y,names,o,p);candidates.append((fraction,Li,Pi,mi,violations(mi,Li,Pi)))
     def rank(c):
-        _,_,_,m,flags=c
-        return (len(flags), m['rms_jerk_mps3']/max(initial_metrics['rms_jerk_mps3'],1e-6)+m['rms_angular_jerk_deg_s3']/max(initial_metrics['rms_angular_jerk_deg_s3'],1e-6)+.15*m['key_max_mm']/max_key_mm)
+        _,Lc,Pc,m,flags=c
+        hard=sum(f in ('KEY_DEVIATION_LIMIT','BOUNDARY_NOT_EXACT','CONTACT_WRENCH_RESIDUAL','CONTACT_ANCHOR_DRIFT','JOINT_RANGE_OR_AXIS_LIMIT','JOINT_ROTATION_AMBIGUOUS','ACTUATOR_LIMIT','ACTUATOR_LOAD_UNVERIFIED','COLLISION_PENETRATION','COLLISION_INTERVAL_UNCERTIFIED','COLLISION_ROTATION_AMBIGUOUS','KINEMATIC_CONTACT_ANCHOR_DRIFT','KINEMATIC_CONTACT_SLIP') for f in flags) if contact_schedule is not None or joint_models or collision_spec is not None or kinematic_schedule is not None else 0
+        support_error=0.
+        if kinematic_schedule is not None and any(x.startswith('KINEMATIC_CONTACT_') for x in flags):
+            sr=kinematic_support.report(fk(Lc,Pc[:,0],o,p)[0],Pc,fps,kinematic_schedule)
+            support_error=sr['anchor_gap_max_m']/sr['anchor_tolerance_m']+(sr['slip_max_mps'] or 0.)/sr['slip_tolerance_mps']
+        return (hard,len(flags),support_error, m['rms_jerk_mps3']/max(initial_metrics['rms_jerk_mps3'],1e-6)+m['rms_angular_jerk_deg_s3']/max(initial_metrics['rms_angular_jerk_deg_s3'],1e-6)+.15*m['key_max_mm']/max_key_mm)
     fraction,L,P,m,selected_flags=min(candidates,key=rank);rejected=fraction==0.
     need(m['length_max_error_m']<1e-8,'FK length failure')
     # Explicit quality gate; never claim arbitrary author pose / physical validity.
     ql=R.from_matrix(L.reshape(-1,3,3)).as_quat().reshape(F,n,4)
     for i in range(1,F):ql[i]*=np.where((ql[i]*ql[i-1]).sum(-1)<0,-1,1)[:,None]
     flags=violations(m,L,P)
-    if rejected:flags.append('OPTIMIZATION_REJECTED_KEEP_INITIAL')
+    if rejected and (flags or attempt_flags):flags.append('OPTIMIZATION_REJECTED_KEEP_INITIAL')
     report={'status':'REVIEW_REQUIRED' if flags else 'KINEMATIC_CANDIDATE','flags':flags,'version':VERSION,'initial':initial_metrics,'optimized_attempt':optimized_metrics,'attempt_flags':attempt_flags,'selected_fraction':fraction,'candidate_metrics':[{'fraction':c[0],'flags':c[4],'metrics':c[3]} for c in candidates],'initial_flags':initial_flags,'rotation_budget_deg':cap.tolist(),'observed_rate_excess_deg_max':float(np.maximum(rates(L)-cap,0).max()),'observed_rate_warning':bool(np.any(rates(L)>cap[None,:]+.05)),'optimization_rejected':rejected,'final':m,'objective_before':before,'objective_after':after,'objective_terms_attempt':q,'iterations_requested':iterations,'optimizer_iterations':opt.state[v].get('n_iter',0),'strength':strength,'limits':{'max_key_mm':max_key_mm,'boundary_mm':.1,'max_step_deg':max_step_deg},'key_errors':[{'frame':int(i+d['timeline']['start']),'max_mm':float(np.linalg.norm(P[i]-y,axis=-1).max()*1000)} for i,y in zip(ids,Y)],'limitations':['Observed rotation envelope is statistical, not calibrated anatomical limits.','Mass/inertia proxy is not coupled rigid-body dynamics.','Collision and contact terms are optional explicit sampled proxies.','No mesh deformation or runtime validation.']}
     if physical is not None:
         report['physical_objective_weight']=physical_weight
         report['physical_initial']=physical_baseline
         report['physical_final']=dynamics.report(fk(L,P[:,0],o,p)[0],P,b['physical'],p,fps)
-        report['limitations'].append('User-supplied mass model; sampled inverse dynamics only. No feasible contact or actuator solution.')
+        report['limitations'].append('User-supplied mass model; sampled inverse dynamics only. No actuator solution.')
+        if contact_schedule is not None:
+            report['contact_initial']=contact_model.report(fk(L0,root,o,p)[0],P0,physical,p,fps,contact_schedule)
+            report['contact_final']=contact_model.report(fk(L,P[:,0],o,p)[0],P,physical,p,fps,contact_schedule)
+    if kinematic_schedule is not None:
+        report['kinematic_contact_initial']=kinematic_support.report(fk(L0,root,o,p)[0],P0,fps,kinematic_schedule)
+        report['kinematic_contact_final']=kinematic_support.report(fk(L,P[:,0],o,p)[0],P,fps,kinematic_schedule)
+    if joint_models:
+        report['joint_initial']=joint_model.report(L0,fk(L0,root,o,p)[0],P0,neutral,joint_models,physical,p,fps,contact_schedule,d['timeline']['start'])
+        report['joint_final']=joint_model.report(L,fk(L,P[:,0],o,p)[0],P,neutral,joint_models,physical,p,fps,contact_schedule,d['timeline']['start'])
+    if collision_spec is not None:
+        report['collision_initial']=collision_model.report(L0,root,o,p,collision_spec,fk,d['timeline']['start'])
+        report['collision_final']=collision_model.report(L,P[:,0],o,p,collision_spec,fk,d['timeline']['start'])
     out=copy.deepcopy(d);out['schema']='sam.skeletal.solved.v1';out['originalAuthorKeys']=out.pop('keys');out['keyframes']=[{'frame':i+d['timeline']['start'],'positions':a.tolist()} for i,a in enumerate(P)];out['sourceKeys']=[{**k,'positions':out['keyframes'][i]['positions']} for k,i in zip(d['keys'],ids)];out['lockedFrames']=[k['frame'] for k in d['keys']];out['localQuaternionXYZW']=ql.tolist();out['solver']={'name':'KineForge '+VERSION,'diagnostics':report};out['notes']='Original author keys retained separately. Editor sourceKeys represent solved positions. REVIEW_REQUIRED is not acceptance.';return out,report,P,L,ids,Y
 
 def diagnostics(path,P,L,fps,names,start,ids,b):
@@ -177,11 +216,39 @@ def diagnostics(path,P,L,fps,names,start,ids,b):
         for i in range(len(P)):
             for b,n in enumerate(names):w.writerow([i+start,i/fps,int(i in ids),n,*P[i,b],*q[i,b],scalar(tw[i,b]),*[scalar(z[i-1,b]) if 0<i<len(P)-1 else '' for z in turns],*[c for arr,k in [(v,1),(a,2),(j,3),(omega,1),(alpha,2),(aj,3)] for c in (arr[i-k,b] if i>=k else ['']*3)]])
 def main():
-    a=argparse.ArgumentParser();sub=a.add_subparsers(dest='mode',required=True);s=sub.add_parser('solve');s.add_argument('keys');s.add_argument('body');s.add_argument('reference');s.add_argument('output');s.add_argument('--initial');s.add_argument('--iterations',type=int,default=120);s.add_argument('--strength',type=float,default=.6);s.add_argument('--max-key-mm',type=float,default=100);s.add_argument('--max-step-deg',type=float);z=sub.add_parser('analyze');z.add_argument('solved');z.add_argument('body');z.add_argument('output');c=sub.add_parser('compare');c.add_argument('first');c.add_argument('second');c.add_argument('body');c.add_argument('output');args=a.parse_args();torch.set_num_threads(1)
+    a=argparse.ArgumentParser();sub=a.add_subparsers(dest='mode',required=True);sim=sub.add_parser('simulate');sim.add_argument('body');sim.add_argument('scenario');sim.add_argument('output');ho=sub.add_parser('optimize');ho.add_argument('body');ho.add_argument('target');ho.add_argument('options');ho.add_argument('output');tr=sub.add_parser('track');tr.add_argument('body');tr.add_argument('target');tr.add_argument('options');tr.add_argument('output');s=sub.add_parser('solve');s.add_argument('keys');s.add_argument('body');s.add_argument('reference');s.add_argument('output');s.add_argument('--initial');s.add_argument('--iterations',type=int,default=120);s.add_argument('--strength',type=float,default=.6);s.add_argument('--max-key-mm',type=float,default=100);s.add_argument('--max-step-deg',type=float);z=sub.add_parser('analyze');z.add_argument('solved');z.add_argument('body');z.add_argument('output');c=sub.add_parser('compare');c.add_argument('first');c.add_argument('second');c.add_argument('body');c.add_argument('output');args=a.parse_args();torch.set_num_threads(1)
     b=read(args.body)
+    if args.mode=='optimize':
+        from horizon import optimize
+        write(args.output,optimize(b,read(args.target),read(args.options)));return
+    if args.mode=='track':
+        from tracking import track
+        write(args.output,track(b,read(args.target),read(args.options)));return
+    if args.mode=='simulate':
+        from coupled import simulate
+        scenario=read(args.scenario)
+        if scenario.get('schema')=='kineforge.contact_simulation.v1':
+            from impact import simulate_contact
+            write(args.output,simulate_contact(b,scenario));return
+        if scenario.get('schema')=='kineforge.multi_contact_simulation.v1':
+            from multi_contact import simulate_multi
+            write(args.output,simulate_multi(b,scenario));return
+        write(args.output,simulate(b,scenario));return
     def analyze(path):
         d=read(path);need(d['rig']==b['rig'],'rig mismatch');p=rig_check(d['rig']);P=np.array([k['positions'] for k in d['keyframes']]);L=R.from_quat(np.array(d['localQuaternionXYZW']).reshape(-1,4)).as_matrix().reshape(len(P),len(p),3,3);keys=d['originalAuthorKeys'];ids=np.array([k['frame']-d['timeline']['start'] for k in keys]);Y=np.array([k['positions'] for k in keys]);fps=d['timeline']['fps'];o=np.array(b['offsets_m']);r=metrics(P,L,fps,ids,Y,d['rig']['bones'],o,p)
-        if 'physical' in b:r['physical']=dynamics.report(fk(L,P[:,0],o,p)[0],P,b['physical'],p,fps)
+        if 'physical' in b:
+            G,expected=fk(L,P[:,0],o,p);need(np.max(np.abs(expected-P))<1e-6,'inconsistent solved coordinates and rotations');r['physical']=dynamics.report(G,P,b['physical'],p,fps)
+            params=dynamics.tensors(b['physical'],len(p));schedule=contact_model.prepare(d,params)
+            if schedule is not None:r['contact']=contact_model.report(G,P,params,p,fps,schedule)
+        ks=kinematic_support.prepare(d,b)
+        if ks is not None:
+            G,expected=fk(L,P[:,0],o,p);need(np.max(np.abs(expected-P))<1e-6,'inconsistent solved coordinates and rotations');r['kinematic_contact']=kinematic_support.report(G,P,fps,ks)
+        jm=joint_model.prepare(b)
+        if jm:
+            G,expected=fk(L,P[:,0],o,p);need(np.max(np.abs(expected-P))<1e-6,'inconsistent solved coordinates and rotations');params=dynamics.tensors(b['physical'],len(p)) if 'physical' in b else None; schedule=contact_model.prepare(d,params);r['joints']=joint_model.report(L,G,P,R.from_quat(b['neutralLocalQuaternionXYZW']).as_matrix(),jm,params,p,fps,schedule,d['timeline']['start'])
+        cm=collision_model.prepare(b)
+        if cm is not None:
+            G,expected=fk(L,P[:,0],o,p);need(np.max(np.abs(expected-P))<1e-6,'inconsistent solved coordinates and rotations');r['collision']=collision_model.report(L,P[:,0],o,p,cm,fk,d['timeline']['start'])
         return r
     if args.mode=='analyze':write(args.output,analyze(args.solved));return
     if args.mode=='compare':write(args.output,{'first':analyze(args.first),'second':analyze(args.second),'note':'Each key error is relative to its own author keys.'});return

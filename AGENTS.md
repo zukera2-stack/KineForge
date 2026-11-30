@@ -1,0 +1,5 @@
+# KineForge — engineering agent instructions
+
+Read [AGENT_START.md](AGENT_START.md), [Superpowers workflow](docs/SUPERPOWERS_WORKFLOW.md), README, FORMAT and the relevant solver contracts. KineForge is used as an existing motion-analysis/optimization instrument. Do not start solver development merely to adapt a character or an animation; changes to the kernel require a separately authorized task. Never claim a candidate is physically validated solely from numerical or kinematic diagnostics.
+
+The leading ChatGPT agent owns design, algorithms, offline tests, scripts, review and acceptance; Cursor/Codex performs specifically assigned native work and blocked checks. Use GitHub for code/tasks/status and the owner's configured private Google Drive project workspace for authorized files. Do not publish private paths, links, licensed assets, private rigs, clips, secrets or raw evidence in this public repository. Do not use Desktop Commander. No automatic merge, main modifications, destructive Git commands or overwriting approved outputs. Preserve authored keys, rig, original files and exact tested SHA.

@@ -1,4 +1,4 @@
-# Experimental JSON contract (0.3)
+# Experimental JSON contract (0.7 alpha)
 
 Coordinates in meters, time in seconds, FPS positive; a rig declares its coordinate convention. Bone names are unique. One root has parent -1; every other parent is an earlier index. 2–256 bones, 2–10000 frames. Input keys are strictly increasing, include both boundaries, and contain one XYZ triplet per bone. Quaternions are XYZW; matrices act on column vectors. Fixed offsets are expressed in the parent's reference basis. Local rotation composition is `G_child = G_parent @ L_child`, and `P_child = P_parent + G_parent @ offset_child`. Root translation is the first joint position.
 
@@ -8,3 +8,29 @@ Coordinates in meters, time in seconds, FPS positive; a rig declares its coordin
 - Solved (`sam.skeletal.solved.v1`): `originalAuthorKeys` exact input keys, `sourceKeys` corrected positions for editor import, `keyframes` all frames, `lockedFrames` indices, `localQuaternionXYZW` per frame, solver diagnostics. Locked frames are editor metadata, not a hard interior key constraint. Endpoints are fixed after initial reconstruction; impossible poses are flagged. Positions alone do not identify all twists or leaf rotations.
 
 Numerical thresholds are explicit and experimental, not guarantees of motion realism. No game-specific assumptions are required by the public kernel.
+
+Optional `solverHints.physicalContacts` and `contactOptions` declare sampled sticking contacts, distinct from legacy positional hints. See [CONTACTS.md](CONTACTS.md) for the complete contract and residual gates.
+
+Optional body `jointModels` declares neutral-relative joint DOFs, limits, passive coefficients and conditional actuator bounds. See [JOINTS.md](JOINTS.md).
+
+Optional body `collisionModel`: explicit bone-local sphere pairs and adaptive interframe clearance bounds. See [COLLISIONS.md](COLLISIONS.md).
+
+Optional explicit forward simulation input and output: [COUPLED.md](COUPLED.md). Separate scenario schema; no change to authored pose JSON.
+
+Optional coupled tracking options and scheduled sticking supports: [TRACKING.md](TRACKING.md), [SUPPORT.md](SUPPORT.md). Author key schema unchanged.
+
+## Contact impulse experiment (0.7 delta)
+
+The `simulate` command also accepts `kineforge.contact_simulation.v1` for one explicit point/static plane. See [IMPACT.md](IMPACT.md) for schema, event outputs and limits. This is separate from scheduled sticking tracking.
+
+## Multi-contact extension
+
+`kineforge.multi_contact_simulation.v1` and optional `supportActivationImpulse` in tracking options: see [MULTI_CONTACT.md](MULTI_CONTACT.md).
+
+## Whole-horizon shooting (0.7 Zeta)
+
+`kineforge.horizon.v1` options and `kineforge.horizon.result.v1` output: see [HORIZON.md](HORIZON.md). Original author keys and timeline retained; complete replay output is editor-compatible but only a diagnostic candidate. Explicit schedule alternatives, bounded torques and refined replay verification. No migration of existing schemas.
+
+## Prescribed world-space kinematic support (0.8)
+
+Optional `solverHints.kinematicContacts` and `kinematicContactOptions` specify explicit bone-local support points, anchor/speed tolerances and per-frame external translation for `solve` and `analyze`. See [KINEMATIC_SUPPORT](KINEMATIC_SUPPORT.md). No change to existing keypose/solved schema; physical replay requires an explicit conversion.
