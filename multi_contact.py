@@ -52,6 +52,8 @@ def impulse(tree,state,items):
 
 
 def simulate_multi(body,scenario):
+    from local_offsets import reject_replay
+    reject_replay(scenario)
     """Sampled plane events, first-order persistent contact, inelastic only."""
     if scenario.get('schema')!='kineforge.multi_contact_simulation.v1':raise ValueError('invalid multi-contact schema')
     fixed=scenario.get('fixedBase',False)
