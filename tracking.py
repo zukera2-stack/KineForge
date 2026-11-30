@@ -68,6 +68,8 @@ def controller(tr,s,target,acc,kp,kd,loads):
 
 def track(body,clip,options):
     if options.get('schema')!='kineforge.tracking.v1':raise ValueError('invalid tracking schema')
+    from local_offsets import reject_replay
+    reject_replay(clip)
     if any(k in clip.get('solverHints',{}) for k in ('kinematicContacts','kinematicContactOptions')):
         raise ValueError('kinematic support targets require explicit world-space conversion and physical support schedule')
     if options.get('stickingContacts') or clip.get('contactSchedule') or (clip.get('solverHints',{}).get('contactSchedule') or clip.get('solverHints',{}).get('physicalContacts')):raise ValueError('legacy contact tracking not implemented; explicitly convert to supportSchedule')
