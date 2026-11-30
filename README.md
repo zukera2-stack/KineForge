@@ -1,6 +1,6 @@
 # KineForge
 
-**Universal Physical Motion Solver — experimental 0.8.0-kinematic-support**
+**Universal Physical Motion Solver — experimental 0.9.0-local-offsets**
 
 KineForge reconstructs and optimizes articulated-body motion from sparse positional keyframes. One numerical objective combines rigid forward kinematics, key fidelity, spatial curve regularity, rotational smoothness, observed joint envelopes and optional sampled inverse dynamics. It is independent of any game, editor or proprietary model.
 
@@ -64,3 +64,8 @@ Multi-point coupled impulses, Coulomb friction, bounded standalone simulation an
 ## 0.8 — kinematic support for arbitrary articulated rigs
 
 The existing `solve`/`analyze` supports prescribed bone-local world anchors and a fixed externally supplied translation path. Anchor and sample-velocity gates work with any declared support count, including four-legged rigs. See [KINEMATIC_SUPPORT](docs/KINEMATIC_SUPPORT.md). This is sampled kinematic correction, not a new physical solver. Zeta whole-horizon limits are unchanged; physical replay rejects unconverted model-space hints.
+
+
+## 0.9 — prescribed sampled local translations
+
+Optional immutable parent-local offsets per sample in `solve`/`analyze`; full rotations and source timing retained, optional global reference rotation gate. [Contract](docs/LOCAL_OFFSETS.md). No variable-offset physical dynamics or continuous collision certificate.
