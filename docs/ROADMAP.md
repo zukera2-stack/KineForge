@@ -21,3 +21,5 @@
 0.7 zeta — bounded whole-horizon direct shooting with explicit discrete schedule alternatives and independent step-refinement replay, synthetic sparse-key holdout. Partial: larger rigs, robust constrained multi-contact allocation, automatic contact selection, continuous collision and character acceptance remain open.
 
 0.8 — experimental world-space kinematic support in existing solve/analyze, explicit fixed external translation, arbitrary support count and bone-local offsets; synthetic 35-joint verification defined in tests. Real character adapters, scalable coupled whole-horizon optimization, automatic contact selection, stable API and packaging remain future work. Keep editors and proprietary data separate. No production readiness claim.
+
+0.9 — experimental immutable sampled local translation tracks for existing kinematic solve/analyze, reference rotation gate and explicit physical rejection. Variable-offset coupled dynamics, continuous collision, private character validation and production integration remain separate tasks.
