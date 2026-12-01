@@ -157,6 +157,10 @@ def track(body,clip,options):
         L=R.from_quat(np.array([f['localQuaternionXYZW'] for f in frames]).reshape(-1,4)).as_matrix().reshape(ref.F,tr.n,3,3)
         angle=np.degrees(R.from_matrix((L@ref.L.swapaxes(-1,-2)).reshape(-1,3,3)).magnitude()).reshape(ref.F,tr.n)
         report['targetAngleMaxDeg']=float(angle.max());report['maxTargetAngleDeg']=angtol
+        if 'waypointOptions' in clip.get('solverHints',{}):
+            import waypoints
+            report['waypoints']=waypoints.report(P,ref.fps,waypoints.prepare(clip,ref.ids))
+            flags.extend(report['waypoints']['flags'])
         if 'angularWindows' in clip.get('solverHints',{}):
             import angular_windows
             G=[L[:,0]]
