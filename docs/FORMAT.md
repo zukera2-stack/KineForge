@@ -54,3 +54,7 @@ Optional `solverHints.angularWindows` declares sampled local/world speed, accele
 ## Coupled inertial braking (experimental stage 3a)
 
 `brake` accepts a physical body and `kineforge.brake.v1` options; it returns a `kineforge.brake.result.v1` diagnostic simulation using bounded coupled feedback. See [COUPLED_BRAKING](COUPLED_BRAKING.md). No animation schema change or full physical acceptance claim.
+
+## Unified physical animation pipeline (experimental stage 4a)
+
+`pipeline` composes `solve`, optional bounded `retime`, and two-resolution `track` replay. It accepts `kineforge.pipeline.v1` options and returns `kineforge.pipeline.result.v1`; rejected motion has no selected solved object. See [PHYSICAL_PIPELINE](PHYSICAL_PIPELINE.md).
