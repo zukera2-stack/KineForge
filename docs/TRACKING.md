@@ -16,3 +16,7 @@ Reproduce `python -m unittest discover -s tests -v` and `python examples/trackin
 
 ## Gamma extension
 The Beta no-contact contract above remains the baseline. For optional explicit scheduled sticking supports use `supportSchedule` in tracking options, as described in [SUPPORT.md](SUPPORT.md). The statements above about lack of contact tracking refer to Beta only.
+
+## Stage 3b — torque slew limited physical tracking
+
+Optional `maxTorqueRateNmPerS` limits successive coupled controller commands, including during explicit support allocation. See [TORQUE_SLEW_TRACKING](TORQUE_SLEW_TRACKING.md). The existing feedback controller and sampled physical model remain; no continuous actuator or animation acceptance certificate.
