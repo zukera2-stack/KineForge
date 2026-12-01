@@ -35,3 +35,8 @@ The spline is smooth in rotation space, but optimization can alter it. The speed
 - Stage 3: use calibrated segment mass/COM/inertia and the existing coupled dynamics backend; investigate scalable whole-horizon control with torque bounds, support and contact forces. Distinguish sampled inverse-dynamics load estimates from forward simulation. Validate impulse transfer, braking and energy balance on synthetic analytic cases before private real-rig acceptance.
 
 This is an isolated development branch; no automatic main merge or production acceptance.
+
+
+## Stage 2a — inertia-aware timing
+
+Implemented in [INERTIAL_RETIMING.md](INERTIAL_RETIMING.md): opt-in bounded phase retiming plan, fixed event/hold samples, stationary-anchor checks and gravity-free inverse-dynamics screening. Angular waypoint windows and forward dynamic trajectory control are separate remaining stages.
