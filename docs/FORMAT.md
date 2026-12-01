@@ -42,3 +42,7 @@ Optional clip-level `localOffsetsM` (F × N × 3, parent-local axes, zero root) 
 ## Continuous waypoint mode (experimental)
 
 Optional `solverHints.waypointOptions` enables a full-clip rotational spline and explicit sampled pass-through/stop speed gates in `solve`/`analyze`. See [CONTINUOUS_WAYPOINTS.md](CONTINUOUS_WAYPOINTS.md). No schema migration or physical feasibility claim.
+
+## Inertia-aware timing proposal (experimental stage 2a)
+
+The `retime` command accepts a solved rigid-body path, explicit physical properties and `kineforge.retime.v1` timing bounds. Its `kineforge.retime.plan.v1` output is a timing proposal, not a solved animation. See [INERTIAL_RETIMING](INERTIAL_RETIMING.md).
