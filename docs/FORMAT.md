@@ -46,3 +46,7 @@ Optional `solverHints.waypointOptions` enables a full-clip rotational spline and
 ## Inertia-aware timing proposal (experimental stage 2a)
 
 The `retime` command accepts a solved rigid-body path, explicit physical properties and `kineforge.retime.v1` timing bounds. Its `kineforge.retime.plan.v1` output is a timing proposal, not a solved animation. See [INERTIAL_RETIMING](INERTIAL_RETIMING.md).
+
+## Angular motion windows (experimental stage 2b)
+
+Optional `solverHints.angularWindows` declares sampled local/world speed, acceleration, jerk and hold-drift bounds in `solve`/`analyze`. See [ANGULAR_WINDOWS](ANGULAR_WINDOWS.md). Retiming protects declared windows. No schema migration or physical feasibility claim.
