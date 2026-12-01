@@ -14,7 +14,7 @@ def fixture():
     root=np.zeros((F,3));o=np.array([[0,0,0],[1,0,0]],float)
     P=np.stack([root,L[:,0,:,0]],1)
     body={'rig':rig,'offsets_m':o.tolist(),'physical':{'massKg':[2.,1.], 'centerOfMassLocalM':[[0,0,0],[.5,0,0]],'inertiaCOMKgM2':[np.diag([.2,.2,.2]).tolist()]*2}}
-    key=lambda i:{'frame':i+1,'positions':P[i].tolist()}
+    key=lambda i:{'frame':int(i+1),'positions':P[i].tolist()}
     target={'schema':'sam.skeletal.solved.v1','rig':rig,'timeline':{'start':1,'end':F,'fps':50},'originalAuthorKeys':[key(i) for i in [0,25,100]],'keyframes':[key(i) for i in t], 'localQuaternionXYZW':R.from_matrix(L.reshape(-1,3,3)).as_quat().reshape(F,2,4).tolist()}
     return body,target,{'schema':'kineforge.retime.v1','movableKeys':[{'frame':26,'minFrame':26,'maxFrame':46}], 'maxEvaluations':32}
 
