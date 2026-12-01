@@ -14,6 +14,7 @@ import collision as collision_model
 import kinematic_support
 import local_offsets
 import waypoints
+import angular_windows
 C=np.array([[1,0,0],[0,0,-1],[0,1,0]],float) # legacy coordinate conversion
 
 def read(p): return json.loads(Path(p).read_text(encoding='utf8'))
@@ -97,8 +98,9 @@ def solve(d,b,ref,iterations=120,strength=.6,max_key_mm=100,initial=None,max_ste
         return seed[i] if np.linalg.norm(fk(seed[i:i+1],y[None,0],oi,p)[1][0]-y,axis=-1).max()<1e-5 else fit_pose(y,seed[i],oi,p)
     K=np.array([seed_at(i,y) for i,y in zip(ids,Y)])
     waypoint_spec=waypoints.prepare(d,ids)
+    angular_spec=angular_windows.prepare(d)
     legacy_seed=np.stack([Slerp(t[ids],R.from_matrix(K[:,j]))(t).as_matrix() for j in range(n)],1)
-    L0=waypoints.rotation_seed(t,ids,K) if waypoint_spec is not None else legacy_seed;_,P0=fk(L0,root,o,p)
+    L0=waypoints.rotation_seed(t,ids,K) if waypoint_spec is not None or angular_spec is not None else legacy_seed;_,P0=fk(L0,root,o,p)
     initial_metrics=metrics(P0,L0,fps,ids,Y,names,o,p)
     rate=np.asarray(b.get('observedAngularRateDegS',[3600.]*n),float);need(rate.shape==(n,) and np.isfinite(rate).all() and (rate>0).all(),'invalid rate profile')
     hard_peak=min(179.,initial_metrics['max_step_deg']*1.10+.01, max_step_deg if max_step_deg is not None else 179.);need(hard_peak>0,'invalid step limit')
@@ -136,8 +138,8 @@ def solve(d,b,ref,iterations=120,strength=.6,max_key_mm=100,initial=None,max_ste
         err=(P[ids]-target).square().sum(-1);step_rel=L[1:]@L[:-1].transpose(-1,-2);step_cos=(step_rel.diagonal(dim1=-2,dim2=-1).sum(-1)-1)/2
         peak_key=torch.relu(torch.sqrt(err+1e-18)-budget*.85).square().sum()/len(ids)
         peak_rot=torch.relu(torch.sqrt(torch.clamp(2*(1-step_cos),min=1e-18))-torch.sqrt(2*(1-capcos))).square().sum()/max(1,F-1)
-        return {'keys':(err*w).mean(),'key_budget':peak_key,'rotation_budget':peak_rot,'linear':2*mean(acc)+5*mean(diff(P,3))+.4*bend,'angular':1.2*mean(diff(L,2))+3*mean(diff(L,3))+.035*mean(diff(L,1)),'prior':.0003*mean(L-prior),'observed_envelope':.02*env,'inertia_proxy':(physical_weight if physical is not None else .15)*(inertia_proxy+angular_proxy),'contacts':2*contact,'kinematic_support':kinematic_support.cost(G,P,fps,kinematic_schedule) if kinematic_schedule is not None else P.sum()*0,'contact_wrench':contact_model.evaluate(G,P,physical,p,fps,contact_schedule) if contact_schedule is not None else P.sum()*0,'collision':2*collision+(collision_model.cost(L,G,P,off,p,collision_spec,fkt,exp) if collision_spec is not None else P.sum()*0),'joints':joint_model.cost(L,G,P,neutral,joint_models,physical,p,fps,contact_schedule) if joint_models else P.sum()*0,'root':.025*mean(dr),**({'waypoint_speed':waypoints.cost(P,fps,waypoint_spec)} if waypoint_spec is not None else {})}
-    def total(q):return 4*q['keys']+40*q['key_budget']+8*q['rotation_budget']+strength*(q['linear']+q['angular'])+sum(q[k] for k in ['prior','observed_envelope','inertia_proxy','contacts','kinematic_support','contact_wrench','collision','joints','root'])+q.get('waypoint_speed',0)
+        return {'keys':(err*w).mean(),'key_budget':peak_key,'rotation_budget':peak_rot,'linear':2*mean(acc)+5*mean(diff(P,3))+.4*bend,'angular':1.2*mean(diff(L,2))+3*mean(diff(L,3))+.035*mean(diff(L,1)),'prior':.0003*mean(L-prior),'observed_envelope':.02*env,'inertia_proxy':(physical_weight if physical is not None else .15)*(inertia_proxy+angular_proxy),'contacts':2*contact,'kinematic_support':kinematic_support.cost(G,P,fps,kinematic_schedule) if kinematic_schedule is not None else P.sum()*0,'contact_wrench':contact_model.evaluate(G,P,physical,p,fps,contact_schedule) if contact_schedule is not None else P.sum()*0,'collision':2*collision+(collision_model.cost(L,G,P,off,p,collision_spec,fkt,exp) if collision_spec is not None else P.sum()*0),'joints':joint_model.cost(L,G,P,neutral,joint_models,physical,p,fps,contact_schedule) if joint_models else P.sum()*0,'root':.025*mean(dr),**({'waypoint_speed':waypoints.cost(P,fps,waypoint_spec)} if waypoint_spec is not None else {}),**({'angular_windows':angular_windows.cost(L,G,fps,angular_spec)} if angular_spec is not None else {})}
+    def total(q):return 4*q['keys']+40*q['key_budget']+8*q['rotation_budget']+strength*(q['linear']+q['angular'])+sum(q[k] for k in ['prior','observed_envelope','inertia_proxy','contacts','kinematic_support','contact_wrench','collision','joints','root'])+q.get('waypoint_speed',0)+q.get('angular_windows',0)
     def closure():opt.zero_grad();q=terms(*state());loss=total(q);loss.backward();return loss
     with torch.no_grad():before=float(total(terms(*state())))
     opt.step(closure)
@@ -169,6 +171,7 @@ def solve(d,b,ref,iterations=120,strength=.6,max_key_mm=100,initial=None,max_ste
         if collision_spec is not None and P is not None:
             flags.extend(collision_model.report(L,P[:,0],o,p,collision_spec,fk,d['timeline']['start'])['flags'])
         if waypoint_spec is not None and P is not None:flags.extend(waypoints.report(P,fps,waypoint_spec)['flags'])
+        if angular_spec is not None and P is not None:flags.extend(angular_windows.report(L,fk(L,P[:,0],o,p)[0],fps,angular_spec)['flags'])
         return flags
     physical_baseline=dynamics.report(fk(L0,root,o,p)[0],P0,b['physical'],p,fps) if physical is not None else None
     attempt_flags=violations(m,L,P);initial_flags=violations(initial_metrics,L0,P0)
@@ -182,13 +185,14 @@ def solve(d,b,ref,iterations=120,strength=.6,max_key_mm=100,initial=None,max_ste
             Pi=fk(Li,root+fraction*(P[:,0]-root),o,p)[1];mi=metrics(Pi,Li,fps,ids,Y,names,o,p);candidates.append((fraction,Li,Pi,mi,violations(mi,Li,Pi)))
     def rank(c):
         _,Lc,Pc,m,flags=c
-        hard=sum(f in ('KEY_DEVIATION_LIMIT','BOUNDARY_NOT_EXACT','CONTACT_WRENCH_RESIDUAL','CONTACT_ANCHOR_DRIFT','JOINT_RANGE_OR_AXIS_LIMIT','JOINT_ROTATION_AMBIGUOUS','ACTUATOR_LIMIT','ACTUATOR_LOAD_UNVERIFIED','COLLISION_PENETRATION','COLLISION_INTERVAL_UNCERTIFIED','COLLISION_ROTATION_AMBIGUOUS','KINEMATIC_CONTACT_ANCHOR_DRIFT','KINEMATIC_CONTACT_SLIP','REFERENCE_ROTATION_LIMIT') for f in flags) if contact_schedule is not None or joint_models or collision_spec is not None or kinematic_schedule is not None or offset_config is not None or waypoint_spec is not None else 0
+        hard=sum(f in ('KEY_DEVIATION_LIMIT','BOUNDARY_NOT_EXACT','CONTACT_WRENCH_RESIDUAL','CONTACT_ANCHOR_DRIFT','JOINT_RANGE_OR_AXIS_LIMIT','JOINT_ROTATION_AMBIGUOUS','ACTUATOR_LIMIT','ACTUATOR_LOAD_UNVERIFIED','COLLISION_PENETRATION','COLLISION_INTERVAL_UNCERTIFIED','COLLISION_ROTATION_AMBIGUOUS','KINEMATIC_CONTACT_ANCHOR_DRIFT','KINEMATIC_CONTACT_SLIP','REFERENCE_ROTATION_LIMIT') for f in flags) if contact_schedule is not None or joint_models or collision_spec is not None or kinematic_schedule is not None or offset_config is not None or waypoint_spec is not None or angular_spec is not None else 0
+        angular_violation=sum(x.startswith('ANGULAR_') for x in flags) if angular_spec is not None else 0
         waypoint_violation=int(waypoint_spec is not None and 'WAYPOINT_SPEED_LIMIT' in flags)
         support_error=0.
         if kinematic_schedule is not None and any(x.startswith('KINEMATIC_CONTACT_') for x in flags):
             sr=kinematic_support.report(fk(Lc,Pc[:,0],o,p)[0],Pc,fps,kinematic_schedule)
             support_error=sr['anchor_gap_max_m']/sr['anchor_tolerance_m']+(sr['slip_max_mps'] or 0.)/sr['slip_tolerance_mps']
-        return (hard,waypoint_violation,len(flags),support_error, m['rms_jerk_mps3']/max(initial_metrics['rms_jerk_mps3'],1e-6)+m['rms_angular_jerk_deg_s3']/max(initial_metrics['rms_angular_jerk_deg_s3'],1e-6)+.15*m['key_max_mm']/max_key_mm)
+        return (hard,waypoint_violation+angular_violation,len(flags),support_error, m['rms_jerk_mps3']/max(initial_metrics['rms_jerk_mps3'],1e-6)+m['rms_angular_jerk_deg_s3']/max(initial_metrics['rms_angular_jerk_deg_s3'],1e-6)+.15*m['key_max_mm']/max_key_mm)
     fraction,L,P,m,selected_flags=min(candidates,key=rank);rejected=fraction==0.
     need(m['length_max_error_m']<1e-8,'FK length failure')
     # Explicit quality gate; never claim arbitrary author pose / physical validity.
@@ -207,6 +211,11 @@ def solve(d,b,ref,iterations=120,strength=.6,max_key_mm=100,initial=None,max_ste
         report['waypoints_initial']=waypoints.report(P0,fps,waypoint_spec)
         report['waypoints_final']=waypoints.report(P,fps,waypoint_spec)
         report['limitations'].append('Waypoint velocities are sampled kinematic constraints, not proof of continuous physical motion.')
+    if angular_spec is not None:
+        report['angular_windows_legacy_seed']=angular_windows.report(legacy_seed,fk(legacy_seed,root,o,p)[0],fps,angular_spec)
+        report['angular_windows_initial']=angular_windows.report(L0,fk(L0,root,o,p)[0],fps,angular_spec)
+        report['angular_windows_final']=angular_windows.report(L,fk(L,P[:,0],o,p)[0],fps,angular_spec)
+        report['limitations'].append('Angular windows are sampled kinematic limits; no torque or forward-dynamics certificate.')
     if offset_config is not None:
         report['local_offsets']=local_offsets.report(offset_config,fk(L,P[:,0],o,p)[0],reference_global)
         report['local_offsets']['initial_reference_rotation_max_deg']=local_offsets.rotation_error(fk(L0,root,o,p)[0],reference_global)
@@ -281,6 +290,11 @@ def main():
             need(d['timeline']['end']-d['timeline']['start']+1==len(P) and [k['frame'] for k in d['keyframes']]==list(range(d['timeline']['start'],d['timeline']['end']+1)),'invalid waypoint solved timeline')
             G,expected=fk(L,P[:,0],o,p);need(np.isfinite(P).all() and np.max(np.abs(expected-P))<1e-6,'inconsistent solved coordinates and rotations')
             r['waypoints']=waypoints.report(P,fps,ws)
+        aws=angular_windows.prepare(d)
+        if aws is not None:
+            need(d['timeline']['end']-d['timeline']['start']+1==len(P) and [k['frame'] for k in d['keyframes']]==list(range(d['timeline']['start'],d['timeline']['end']+1)),'invalid angular window solved timeline')
+            G,expected=fk(L,P[:,0],o,p);need(np.isfinite(P).all() and np.max(np.abs(expected-P))<1e-6,'inconsistent solved coordinates and rotations')
+            r['angular_windows']=angular_windows.report(L,G,fps,aws)
         if 'physical' in b:
             G,expected=fk(L,P[:,0],o,p);need(np.max(np.abs(expected-P))<1e-6,'inconsistent solved coordinates and rotations');r['physical']=dynamics.report(G,P,b['physical'],p,fps)
             params=dynamics.tensors(b['physical'],len(p));schedule=contact_model.prepare(d,params)
