@@ -80,6 +80,9 @@ def plan(body, target, options):
         return rows
     need(all(r['passed'] for r in support(P)),'source exceeds static support tolerances')
     for r in hints.get('waypointOptions',{}).get('stops',[]):protect(r['frame'],r['frame'])
+    if 'angularWindows' in hints:
+        from angular_windows import prepare
+        for _,_,_,_,_,a,b,_ in prepare(target)['entries']:protect(a,b)
     movable={}
     for r in options.get('movableKeys',[]):
         need(isinstance(r,dict) and set(r)=={'frame','minFrame','maxFrame'},'bad movable key')
