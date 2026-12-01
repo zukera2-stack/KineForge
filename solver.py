@@ -97,7 +97,8 @@ def solve(d,b,ref,iterations=120,strength=.6,max_key_mm=100,initial=None,max_ste
         return seed[i] if np.linalg.norm(fk(seed[i:i+1],y[None,0],oi,p)[1][0]-y,axis=-1).max()<1e-5 else fit_pose(y,seed[i],oi,p)
     K=np.array([seed_at(i,y) for i,y in zip(ids,Y)])
     waypoint_spec=waypoints.prepare(d,ids)
-    L0=waypoints.rotation_seed(t,ids,K) if waypoint_spec is not None else np.stack([Slerp(t[ids],R.from_matrix(K[:,j]))(t).as_matrix() for j in range(n)],1);_,P0=fk(L0,root,o,p)
+    legacy_seed=np.stack([Slerp(t[ids],R.from_matrix(K[:,j]))(t).as_matrix() for j in range(n)],1)
+    L0=waypoints.rotation_seed(t,ids,K) if waypoint_spec is not None else legacy_seed;_,P0=fk(L0,root,o,p)
     initial_metrics=metrics(P0,L0,fps,ids,Y,names,o,p)
     rate=np.asarray(b.get('observedAngularRateDegS',[3600.]*n),float);need(rate.shape==(n,) and np.isfinite(rate).all() and (rate>0).all(),'invalid rate profile')
     hard_peak=min(179.,initial_metrics['max_step_deg']*1.10+.01, max_step_deg if max_step_deg is not None else 179.);need(hard_peak>0,'invalid step limit')
@@ -181,13 +182,13 @@ def solve(d,b,ref,iterations=120,strength=.6,max_key_mm=100,initial=None,max_ste
             Pi=fk(Li,root+fraction*(P[:,0]-root),o,p)[1];mi=metrics(Pi,Li,fps,ids,Y,names,o,p);candidates.append((fraction,Li,Pi,mi,violations(mi,Li,Pi)))
     def rank(c):
         _,Lc,Pc,m,flags=c
-        hard=sum(f in ('KEY_DEVIATION_LIMIT','BOUNDARY_NOT_EXACT','CONTACT_WRENCH_RESIDUAL','CONTACT_ANCHOR_DRIFT','JOINT_RANGE_OR_AXIS_LIMIT','JOINT_ROTATION_AMBIGUOUS','ACTUATOR_LIMIT','ACTUATOR_LOAD_UNVERIFIED','COLLISION_PENETRATION','COLLISION_INTERVAL_UNCERTIFIED','COLLISION_ROTATION_AMBIGUOUS','KINEMATIC_CONTACT_ANCHOR_DRIFT','KINEMATIC_CONTACT_SLIP','REFERENCE_ROTATION_LIMIT') for f in flags) if contact_schedule is not None or joint_models or collision_spec is not None or kinematic_schedule is not None or offset_config is not None else 0
-        if waypoint_spec is not None:hard+=int('WAYPOINT_SPEED_LIMIT' in flags)
+        hard=sum(f in ('KEY_DEVIATION_LIMIT','BOUNDARY_NOT_EXACT','CONTACT_WRENCH_RESIDUAL','CONTACT_ANCHOR_DRIFT','JOINT_RANGE_OR_AXIS_LIMIT','JOINT_ROTATION_AMBIGUOUS','ACTUATOR_LIMIT','ACTUATOR_LOAD_UNVERIFIED','COLLISION_PENETRATION','COLLISION_INTERVAL_UNCERTIFIED','COLLISION_ROTATION_AMBIGUOUS','KINEMATIC_CONTACT_ANCHOR_DRIFT','KINEMATIC_CONTACT_SLIP','REFERENCE_ROTATION_LIMIT') for f in flags) if contact_schedule is not None or joint_models or collision_spec is not None or kinematic_schedule is not None or offset_config is not None or waypoint_spec is not None else 0
+        waypoint_violation=int(waypoint_spec is not None and 'WAYPOINT_SPEED_LIMIT' in flags)
         support_error=0.
         if kinematic_schedule is not None and any(x.startswith('KINEMATIC_CONTACT_') for x in flags):
             sr=kinematic_support.report(fk(Lc,Pc[:,0],o,p)[0],Pc,fps,kinematic_schedule)
             support_error=sr['anchor_gap_max_m']/sr['anchor_tolerance_m']+(sr['slip_max_mps'] or 0.)/sr['slip_tolerance_mps']
-        return (hard,len(flags),support_error, m['rms_jerk_mps3']/max(initial_metrics['rms_jerk_mps3'],1e-6)+m['rms_angular_jerk_deg_s3']/max(initial_metrics['rms_angular_jerk_deg_s3'],1e-6)+.15*m['key_max_mm']/max_key_mm)
+        return (hard,waypoint_violation,len(flags),support_error, m['rms_jerk_mps3']/max(initial_metrics['rms_jerk_mps3'],1e-6)+m['rms_angular_jerk_deg_s3']/max(initial_metrics['rms_angular_jerk_deg_s3'],1e-6)+.15*m['key_max_mm']/max_key_mm)
     fraction,L,P,m,selected_flags=min(candidates,key=rank);rejected=fraction==0.
     need(m['length_max_error_m']<1e-8,'FK length failure')
     # Explicit quality gate; never claim arbitrary author pose / physical validity.
@@ -200,6 +201,9 @@ def solve(d,b,ref,iterations=120,strength=.6,max_key_mm=100,initial=None,max_ste
     report={'status':'REVIEW_REQUIRED' if flags else 'KINEMATIC_CANDIDATE','flags':flags,'version':VERSION,'initial':initial_metrics,'optimized_attempt':optimized_metrics,'attempt_flags':attempt_flags,'selected_fraction':fraction,'candidate_metrics':[{'fraction':c[0],'flags':c[4],'metrics':c[3]} for c in candidates],'initial_flags':initial_flags,'rotation_budget_deg':cap.tolist(),'observed_rate_excess_deg_max':float(np.maximum(rates(L)-cap,0).max()),'observed_rate_warning':bool(np.any(rates(L)>cap[None,:]+.05)),'optimization_rejected':rejected,'final':m,'objective_before':before,'objective_after':after,'objective_terms_attempt':q,'iterations_requested':iterations,'optimizer_iterations':opt.state[v].get('n_iter',0),'strength':strength,'limits':{'max_key_mm':max_key_mm,'boundary_mm':.1,'max_step_deg':max_step_deg},'key_errors':[{'frame':int(i+d['timeline']['start']),'max_mm':float(np.linalg.norm(P[i]-y,axis=-1).max()*1000)} for i,y in zip(ids,Y)],'limitations':['Observed rotation envelope is statistical, not calibrated anatomical limits.','Mass/inertia proxy is not coupled rigid-body dynamics.','Collision and contact terms are optional explicit sampled proxies.','No mesh deformation or runtime validation.']}
     if waypoint_spec is not None:
         report['waypoint_mode']='continuous-rotation-spline-v1'
+        legacy_P=fk(legacy_seed,root,o,p)[1]
+        report['waypoints_legacy_seed_metrics']=metrics(legacy_P,legacy_seed,fps,ids,Y,names,o,p)
+        report['waypoints_legacy_seed']=waypoints.report(legacy_P,fps,waypoint_spec)
         report['waypoints_initial']=waypoints.report(P0,fps,waypoint_spec)
         report['waypoints_final']=waypoints.report(P,fps,waypoint_spec)
         report['limitations'].append('Waypoint velocities are sampled kinematic constraints, not proof of continuous physical motion.')
