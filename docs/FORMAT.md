@@ -50,3 +50,7 @@ The `retime` command accepts a solved rigid-body path, explicit physical propert
 ## Angular motion windows (experimental stage 2b)
 
 Optional `solverHints.angularWindows` declares sampled local/world speed, acceleration, jerk and hold-drift bounds in `solve`/`analyze`. See [ANGULAR_WINDOWS](ANGULAR_WINDOWS.md). Retiming protects declared windows. No schema migration or physical feasibility claim.
+
+## Coupled inertial braking (experimental stage 3a)
+
+`brake` accepts a physical body and `kineforge.brake.v1` options; it returns a `kineforge.brake.result.v1` diagnostic simulation using bounded coupled feedback. See [COUPLED_BRAKING](COUPLED_BRAKING.md). No animation schema change or full physical acceptance claim.
