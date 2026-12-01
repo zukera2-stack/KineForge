@@ -21,7 +21,7 @@ class Schedule:
     def active(self,k,sub):return [x for x in self.items if x['lo']*sub<=k<x['hi']*sub]
 
 
-def allocate(tr,s,desired,loads,items,schedule,dt):
+def allocate(tr,s,desired,loads,items,schedule,dt,torque_slew_bound=None):
     """Minimize acceleration error with exact sticking acceleration constraints.
     Unknowns: joint torques and nonnegative inscribed friction ray coefficients.
     Return actual acceleration, applied torques, forces, independently checked residuals.
@@ -53,6 +53,20 @@ def allocate(tr,s,desired,loads,items,schedule,dt):
         cap=cap/weight
         if q.stop-q.start==1:bounds[q.start]=(-cap,cap)
         else:caps.append((q,cap))
+    # Add slew constraints to the same allocation problem, never clip torque
+    # after contact allocation (which would invalidate the coupled equations).
+    slew_caps=[]
+    if torque_slew_bound is not None:
+        previous,delta=torque_slew_bound
+        for sl in tr.sl.values():
+            q=slice(sl.start-first,sl.stop-first)
+            if q.start==q.stop:continue
+            center=previous[sl]/weight;radius=delta/weight
+            if q.stop-q.start==1:
+                lo,hi=bounds[q.start];low=float(center[0]-radius);high=float(center[0]+radius)
+                bounds[q.start]=(low if lo is None else max(lo,low),high if hi is None else min(hi,high))
+                if bounds[q.start][0]>bounds[q.start][1]:raise ValueError('incompatible torque slew and actuator cap')
+            else:slew_caps.append((q,center.copy(),radius))
     # Equality-constrained convex quadratic objective, plus convex norm caps.
     scale=max(1.,np.linalg.norm(desired-a0));H=Z/scale;target=(desired-a0)/scale;reg=1e-9
     def obj(x):r=H@x-target;return .5*(r@r+reg*(x@x))
@@ -64,11 +78,16 @@ def allocate(tr,s,desired,loads,items,schedule,dt):
         def grad(x,sl=sl):
             g=np.zeros(end);norm=np.linalg.norm(x[sl]);g[sl]=-x[sl]/max(norm,1e-30);return g
         cons.append({'type':'ineq','fun':fun,'jac':grad})
+    for sl,center,radius in slew_caps:
+        def fun(x,sl=sl,center=center,radius=radius):return radius-np.linalg.norm(x[sl]-center)
+        def grad(x,sl=sl,center=center):
+            g=np.zeros(end);v=x[sl]-center;g[sl]=-v/max(np.linalg.norm(v),1e-30);return g
+        cons.append({'type':'ineq','fun':fun,'jac':grad})
     lp=linprog(np.zeros(end),A_eq=C if rank else None,b_eq=d if rank else None,bounds=bounds,method='highs')
     if not lp.success:raise ValueError(('support allocation infeasible: ' if lp.status==2 else 'support feasibility not certified: ')+lp.message)
     opt=minimize(obj,lp.x,jac=jac,bounds=bounds,constraints=cons,method='SLSQP',options={'ftol':1e-12,'maxiter':200})
     method='SLSQP'
-    if (not opt.success or not np.isfinite(opt.x).all()) and not caps:
+    if (not opt.success or not np.isfinite(opt.x).all()) and not caps and not slew_caps:
         # Ill-conditioned light segments can defeat SLSQP. Bounded least squares
         # with progressively stronger equality penalty is a fallback, not an
         # equality certificate; the independent residual checks below remain mandatory.
@@ -90,6 +109,9 @@ def allocate(tr,s,desired,loads,items,schedule,dt):
         if cap is not None:
             if v>cap+1e-7:raise ValueError('actuator cap violation')
             if v>=cap-1e-7:sat.append(tr.names[i])
+    if torque_slew_bound is not None:
+        from torque_slew import peak
+        if peak(tr,act,previous)>delta+1e-8:raise ValueError('torque slew allocation residual exceeded')
     residual=float(np.linalg.norm(M@acc+bias-act-general));cres=float(np.linalg.norm(J@acc+b))
     if residual>1e-7*max(1.,np.linalg.norm(bias),np.linalg.norm(M@acc)) or cres>1e-7*max(1.,np.linalg.norm(b)):raise ValueError('support equation residual exceeded')
     return acc,act,sat,dict(residual=residual,contactAccelerationResidualMps2=cres,contactForcesN=forces,massCondition=float(eig[-1]/eig[0]),supportGapMaxM=max(gaps),supportSpeedMaxMps=max(speeds),desiredAccelerationError=float(np.linalg.norm(acc-desired)),allocationIterations=int(opt.nit),allocationMethod=method)

@@ -6,6 +6,7 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.spatial.transform import Rotation as R, RotationSpline
 from coupled import Tree, vec
+import torque_slew
 
 class Target:
     def __init__(self, tree, clip):
@@ -73,6 +74,8 @@ def track(body,clip,options):
     if any(k in clip.get('solverHints',{}) for k in ('kinematicContacts','kinematicContactOptions')):
         raise ValueError('kinematic support targets require explicit world-space conversion and physical support schedule')
     if options.get('stickingContacts') or clip.get('contactSchedule') or (clip.get('solverHints',{}).get('contactSchedule') or clip.get('solverHints',{}).get('physicalContacts')):raise ValueError('legacy contact tracking not implemented; explicitly convert to supportSchedule')
+    slew_rate=torque_slew.rate(options)
+    if slew_rate is not None and clip.get('solverHints',{}).get('contacts'):raise ValueError('legacy positional contacts require explicit conversion before slew-limited physical tracking')
     fixed=options.get('fixedBase',False);sub=options.get('substeps',4);kp=float(options.get('kp',100));kd=float(options.get('kd',20));tol=float(options.get('maxKeyErrorMm',10));angtol=float(options.get('maxTargetAngleDeg',5))
     if type(fixed)!=bool or type(sub)!=int or not 1<=sub<=64 or not np.isfinite([kp,kd,tol,angtol]).all() or min(kp,kd)<0 or min(tol,angtol)<=0:raise ValueError('invalid tracking options')
     if clip['rig']!=body['rig']:raise ValueError('rig mismatch')
@@ -84,12 +87,32 @@ def track(body,clip,options):
     if type(impact_enabled)!=bool or (impact_enabled and schedule is None):raise ValueError('supportActivationImpulse requires supportSchedule and boolean flag')
     impacts=[]
     s,_=ref.at(0); frames=[];sat=set();peak=0.;failure=None;gapmax=speedmax=resmax=accresmax=0.;transitions=[];previous=None;methods=set()
+    last_tau=None;last_time=None;peak_slew=0.;control_samples=0;free_limited=0
     def evaluate(state,time,active):
+        nonlocal last_tau,last_time,peak_slew,control_samples,free_limited
         target,acc=ref.at(time)
+        bound=None
+        if slew_rate is not None and last_tau is not None:
+            elapsed=time-last_time
+            if elapsed<=0:raise ValueError('nonincreasing torque sample time')
+            bound=(last_tau,slew_rate*elapsed)
         if active:
             desired=desired_acceleration(tr,state,target,acc,kp,kd,root=True)
-            return allocate(tr,state,desired,loads,active,schedule,dt)
-        tau,ss=controller(tr,state,target,acc,kp,kd,loads);a,rep=tr.forward(state,tau,loads);return a,tau,ss,rep
+            a,tau,ss,rep=allocate(tr,state,desired,loads,active,schedule,dt,torque_slew_bound=bound)
+        else:
+            tau,ss=controller(tr,state,target,acc,kp,kd,loads)
+            if bound is not None:
+                limited=torque_slew.limit(tr,tau,*bound)
+                if np.linalg.norm(limited-tau)>1e-9:free_limited+=1
+                tau=limited
+            a,rep=tr.forward(state,tau,loads)
+        if slew_rate is not None:
+            if bound is not None:
+                change=torque_slew.peak(tr,tau,last_tau)
+                if change>bound[1]+1e-8:raise ValueError('torque slew limit exceeded')
+                peak_slew=max(peak_slew,change/elapsed)
+            last_tau=tau.copy();last_time=time;control_samples+=1
+        return a,tau,ss,rep
     for k in range((ref.F-1)*sub+1):
         time=k*dt
         try:
@@ -125,6 +148,7 @@ def track(body,clip,options):
     flags=[];report={'status':'REVIEW_REQUIRED','framesIntegrated':len(frames),'framesRequested':ref.F,'failure':failure,'saturatedJoints':sorted(sat),'peakActuationComponent':peak,'fixedBase':fixed,'initialVelocitySource':'kinematic target derivative','rootActuationAllowed':False,'substeps':sub,'maxKeyErrorMm':tol}
     if schedule is not None:report['support']={'transitions':transitions,'gapMaxM':gapmax,'speedMaxMps':speedmax,'equationResidualMax':resmax,'contactAccelerationResidualMaxMps2':accresmax,'allocationMethods':sorted(methods),'schedule':copy.deepcopy(options['supportSchedule']),'gapToleranceM':schedule.gap,'speedToleranceMps':schedule.speed}
     if impact_enabled:report['activationImpacts']=impacts
+    if slew_rate is not None:report['torqueSlew']={'limitNmPerS':slew_rate,'sampledPeakNmPerS':peak_slew,'controlSamples':control_samples,'freeControlClippedSamples':free_limited,'initialTorque':'first equilibrium/tracking allocation; no pre-roll rate constraint','scope':'successive endpoint and midpoint commands, not continuous actuator certification'}
     if failure:flags.append('INTEGRATION_FAILED')
     if sat:flags.append('ACTUATOR_SATURATION')
     out=None
@@ -133,6 +157,16 @@ def track(body,clip,options):
         L=R.from_quat(np.array([f['localQuaternionXYZW'] for f in frames]).reshape(-1,4)).as_matrix().reshape(ref.F,tr.n,3,3)
         angle=np.degrees(R.from_matrix((L@ref.L.swapaxes(-1,-2)).reshape(-1,3,3)).magnitude()).reshape(ref.F,tr.n)
         report['targetAngleMaxDeg']=float(angle.max());report['maxTargetAngleDeg']=angtol
+        if 'waypointOptions' in clip.get('solverHints',{}):
+            import waypoints
+            report['waypoints']=waypoints.report(P,ref.fps,waypoints.prepare(clip,ref.ids))
+            flags.extend(report['waypoints']['flags'])
+        if 'angularWindows' in clip.get('solverHints',{}):
+            import angular_windows
+            G=[L[:,0]]
+            for i,j in enumerate(tr.p[1:],1):G.append(G[j]@L[:,i])
+            report['angular_windows']=angular_windows.report(L,np.stack(G,1),ref.fps,angular_windows.prepare(clip))
+            flags.extend(report['angular_windows']['flags'])
         if e.max()>tol:flags.append('KEY_DEVIATION_LIMIT')
         if angle.max()>angtol:flags.append('TARGET_ORIENTATION_DEVIATION')
         if not flags:report['status']='TRACKING_CANDIDATE'

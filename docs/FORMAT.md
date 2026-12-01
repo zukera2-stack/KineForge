@@ -38,3 +38,23 @@ Optional `solverHints.kinematicContacts` and `kinematicContactOptions` specify e
 ## Prescribed local offsets (0.9)
 
 Optional clip-level `localOffsetsM` (F × N × 3, parent-local axes, zero root) is retained unchanged in solved output. Optional `solverHints.localOffsetOptions.maxReferenceRotationDeg` gates sampled global rotation deviation. See [LOCAL_OFFSETS](LOCAL_OFFSETS.md) for semantics, validation and unsupported physical modes.
+
+## Continuous waypoint mode (experimental)
+
+Optional `solverHints.waypointOptions` enables a full-clip rotational spline and explicit sampled pass-through/stop speed gates in `solve`/`analyze`. See [CONTINUOUS_WAYPOINTS.md](CONTINUOUS_WAYPOINTS.md). No schema migration or physical feasibility claim.
+
+## Inertia-aware timing proposal (experimental stage 2a)
+
+The `retime` command accepts a solved rigid-body path, explicit physical properties and `kineforge.retime.v1` timing bounds. Its `kineforge.retime.plan.v1` output is a timing proposal, not a solved animation. See [INERTIAL_RETIMING](INERTIAL_RETIMING.md).
+
+## Angular motion windows (experimental stage 2b)
+
+Optional `solverHints.angularWindows` declares sampled local/world speed, acceleration, jerk and hold-drift bounds in `solve`/`analyze`. See [ANGULAR_WINDOWS](ANGULAR_WINDOWS.md). Retiming protects declared windows. No schema migration or physical feasibility claim.
+
+## Coupled inertial braking (experimental stage 3a)
+
+`brake` accepts a physical body and `kineforge.brake.v1` options; it returns a `kineforge.brake.result.v1` diagnostic simulation using bounded coupled feedback. See [COUPLED_BRAKING](COUPLED_BRAKING.md). No animation schema change or full physical acceptance claim.
+
+## Unified physical animation pipeline (experimental stage 4a)
+
+`pipeline` composes `solve`, optional bounded `retime`, and two-resolution `track` replay. It accepts `kineforge.pipeline.v1` options and returns `kineforge.pipeline.result.v1`; rejected motion has no selected solved object. See [PHYSICAL_PIPELINE](PHYSICAL_PIPELINE.md).
