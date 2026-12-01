@@ -38,3 +38,7 @@ Optional `solverHints.kinematicContacts` and `kinematicContactOptions` specify e
 ## Prescribed local offsets (0.9)
 
 Optional clip-level `localOffsetsM` (F × N × 3, parent-local axes, zero root) is retained unchanged in solved output. Optional `solverHints.localOffsetOptions.maxReferenceRotationDeg` gates sampled global rotation deviation. See [LOCAL_OFFSETS](LOCAL_OFFSETS.md) for semantics, validation and unsupported physical modes.
+
+## Continuous waypoint mode (experimental)
+
+Optional `solverHints.waypointOptions` enables a full-clip rotational spline and explicit sampled pass-through/stop speed gates in `solve`/`analyze`. See [CONTINUOUS_WAYPOINTS.md](CONTINUOUS_WAYPOINTS.md). No schema migration or physical feasibility claim.
